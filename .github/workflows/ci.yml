@@ -1,0 +1,84 @@
+name: SDK CI
+on:
+  push:
+    branches: [dev, alpha, beta, main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sdk-rust-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  checks:
+    name: Rust SDK checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: python3 scripts/check_contracts.py
+      - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+      - run: RUSTUP_TOOLCHAIN=stable python3 scripts/generate.py --check
+      - run: cargo +stable fmt --all -- --check
+      - run: cargo +stable clippy --locked --all-targets --all-features -- -D warnings
+      - run: cargo +stable test --locked --all-features
+      - run: cargo +stable package --locked
+
+  tooling-sql:
+    name: SQL stores on real engines
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: envai
+          POSTGRES_PASSWORD: envai-test-only
+          POSTGRES_DB: envai_sdk_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U envai -d envai_sdk_test"
+          --health-interval 5s --health-timeout 5s --health-retries 15
+      mysql:
+        image: mysql:8
+        env:
+          MYSQL_ROOT_PASSWORD: envai-test-only
+          MYSQL_DATABASE: envai_sdk_test
+          MYSQL_USER: envai
+          MYSQL_PASSWORD: envai-test-only
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd "mysql -uenvai -penvai-test-only -e 'SELECT 1' envai_sdk_test"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      ENVAI_TEST_POSTGRES_DSN: postgres://envai:envai-test-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/envai_sdk_test
+      ENVAI_TEST_MYSQL_DSN: mysql://envai:envai-test-only@127.0.0.1:${{ job.services.mysql.ports[3306] }}/envai_sdk_test
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - name: Apply explicit fixture migrations
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          MYSQL_CONTAINER: ${{ job.services.mysql.id }}
+        run: |
+          docker exec "$POSTGRES_CONTAINER" psql -v ON_ERROR_STOP=1 -U envai -d envai_sdk_test \
+            -c 'CREATE TABLE envai_definition_state (scope TEXT PRIMARY KEY, snapshot JSONB NOT NULL)' \
+            -c "CREATE TABLE envai_rust_client_tool_calls (
+                 identity_key CHAR(64) PRIMARY KEY,
+                 namespace TEXT NOT NULL, chat_id TEXT NOT NULL, call_id TEXT NOT NULL,
+                 turn_id TEXT NOT NULL, task_id TEXT,
+                 state TEXT NOT NULL CHECK (state IN ('started', 'submitted', 'resolved', 'ambiguous')),
+                 version BIGINT NOT NULL DEFAULT 1 CHECK (version > 0)
+                )"
+          docker exec "$MYSQL_CONTAINER" mysql -uenvai -penvai-test-only envai_sdk_test \
+            -e 'CREATE TABLE envai_definition_state (scope VARBINARY(191) PRIMARY KEY, snapshot LONGTEXT NOT NULL) ENGINE=InnoDB;
+                CREATE TABLE envai_definition_locks (scope VARBINARY(191) PRIMARY KEY, owner VARCHAR(64) NOT NULL) ENGINE=InnoDB;'
+      - run: cargo +stable test --locked --features tooling-sql --test definition_sql_stores --test postgres_call_store -- --ignored

@@ -1,0 +1,68 @@
+{
+  "version": 1,
+  "repository": "digitalygo/envai-teams-sdk-go",
+  "tag": "v1.0.0-alpha.8",
+  "commit": "d166fd780c7dfe475baf555fbed716f9a0a5fef4",
+  "snapshots": [
+    {
+      "path": "contracts/events-v2.json",
+      "source_path": "contract/events-v2.json",
+      "sha256": "88d41835f88c0cc4ad071b06ed4623882c6b64144baf312c4a095504c98cd7d6"
+    },
+    {
+      "path": "contracts/events.json",
+      "source_path": "contract/events.json",
+      "sha256": "991c54a2a7d3a759b82bd996c43512fb15da29694e705f5fc5a500679c991a1a"
+    },
+    {
+      "path": "contracts/openapi.json",
+      "source_path": "contract/openapi.json",
+      "sha256": "a14296b5e7bd2afe5071a6d5af75a9ef41f9bed180f01075d82f7cfba2ab77b8"
+    },
+    {
+      "path": "contracts/operations.json",
+      "source_path": "contract/operations.json",
+      "sha256": "729da0fb3609daebece884211ab45057f99552c2ed42cd6d6214ff17d9674f4f"
+    },
+    {
+      "path": "contracts/smidja-native.json",
+      "source_path": "contract/smidja-native.json",
+      "sha256": "035065640fa4946a2e54297b1a22c69ea736827d38765b0cdaa80a28c3058f8b"
+    },
+    {
+      "path": "contracts/terminal-snapshot.json",
+      "source_path": "contract/terminal-snapshot.json",
+      "sha256": "4cd4f6b661f8f933aff49eefee666c7be07014ffaf5ca785543ee93432a4bb75"
+    },
+    {
+      "path": "contracts/wiki.json",
+      "source_path": "contract/wiki.json",
+      "sha256": "60dba54f287dd9233a9908b6989b166f9f04f334794177709a7fb79097130015"
+    },
+    {
+      "path": "tests/fixtures/events-valid.json",
+      "source_path": "testdata/events-valid.json",
+      "sha256": "74c13afa306ac1d8bb518097b7d09f9262c2f468cc2624b4942c8a99019d00e2"
+    },
+    {
+      "path": "tests/fixtures/events-invalid.json",
+      "source_path": "testdata/events-invalid.json",
+      "sha256": "4b8d605b263bced2c9dd7d4f7faec204fb9839fc887f040d17040efdbe75d432"
+    },
+    {
+      "path": "tests/fixtures/sdk-parity-accepted.json",
+      "source_path": "testdata/parity/sdk-parity-accepted.json",
+      "sha256": "fd3f1f8f276dea9e20c39db7bac8ddc645df4af627196083d9724f7b89043e02"
+    },
+    {
+      "path": "tests/fixtures/tooling-golden.json",
+      "source_path": "testdata/parity/tooling-golden.json",
+      "sha256": "8b4b0f3c4f0eaa2f68863ac0f2d4c014c8ea97210933451164d987c5a1e5202a"
+    },
+    {
+      "path": "tests/fixtures/safety-overrides.json",
+      "source_path": "testdata/parity/safety-overrides.json",
+      "sha256": "d09a2e9fbef2d869a0dad331e08822b8be8e67fdfd734962e5d738e36226c00e"
+    }
+  ]
+}

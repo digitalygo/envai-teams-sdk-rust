@@ -1,0 +1,35 @@
+[package]
+name = "envai-teams-sdk"
+version = "0.1.0-alpha.1"
+edition = "2021"
+license = "MIT"
+description = "Async Rust SDK for the Envai Teams public project API"
+repository = "https://github.com/digitalygo/envai-teams-sdk-rust"
+
+[features]
+tooling-sql = ["dep:sqlx", "dep:uuid"]
+
+[dependencies]
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "mysql", "sqlite"], optional = true }
+uuid = { version = "1", features = ["v4"], optional = true }
+futures-core = "0.3"
+futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json", "multipart"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+url = "2"
+tokio = { version = "1", features = ["time", "sync", "macros", "rt"] }
+sha2 = "0.10"
+serde_json_canonicalizer = "0.3"
+serde_yaml = "0.9"
+fs2 = "0.4"
+tempfile = "3"
+libc = "0.2"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+ring = "0.17"
+base64 = "0.22"
+jsonschema = { version = "0.29", default-features = false }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util"] }

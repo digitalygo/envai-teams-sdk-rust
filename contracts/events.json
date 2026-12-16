@@ -1,0 +1,2748 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Envai AaaS Agent Team Protocol v3 events",
+  "description": "JSON Schema for the Agent Team Protocol (ATP) event stream. Source of truth for the event envelope and every event family, mirroring docs/agent-team-protocol.md sections 4, 7, 8, 9 and 10. The envelope is additive and forward compatible: an unknown or future `type` still validates, so clients ignore what they do not know, and breaking changes bump `v`. Known `type` payloads validate strictly against the current spec snapshot; a new optional field on a known type arrives with this schema, while an entirely unknown `type` validates as-is so older clients keep reading the stream. Contract3 permits unknown provider totals as null. Valid immutable historical v2 events are separately described in events-v2.json; clients select validation by the original envelope version.",
+  "$defs": {
+    "Envelope": {
+      "type": "object",
+      "description": "Envelope wrapping every event on the stream. Positive `seq` values order replayable events while the chat runtime remains resident; wire-only `ping` uses `seq: 0`. `id` is the unique event id within the resident chat runtime, and `type` discriminates `data`. `turn_id` is the orchestrator completion id of the turn the event belongs to, null for `ping`. `agent` is null for `turn.*`, `ping`, `approval.response` (which echoes the user, not an agent), and the chat-level `chat.title.updated` and `chat.cron.wakeup` events.",
+      "required": [
+        "v",
+        "id",
+        "seq",
+        "ts",
+        "chat_id",
+        "turn_id",
+        "agent",
+        "type",
+        "data"
+      ],
+      "properties": {
+        "v": {
+          "type": "integer",
+          "const": 3,
+          "description": "Protocol version. Clients must check it against the version they implement; a mismatch means a breaking protocol change."
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^evt_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$",
+          "description": "Unique event id `evt_<ulid>` within the chat."
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Positive monotonic integer for replayable events, unique and continuous across turns while the chat runtime remains resident. Wire-only `ping` uses zero and does not participate in replay ordering; the current implementation resets sequence after eviction or restart."
+        },
+        "ts": {
+          "type": "string",
+          "format": "date-time",
+          "description": "RFC 3339 timestamp."
+        },
+        "chat_id": {
+          "type": "string",
+          "pattern": "^cht_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$",
+          "description": "Chat id `cht_<ulid>` this event belongs to. One chat holds one history and hosts many turns."
+        },
+        "turn_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^cmpl_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Turn id `cmpl_<ulid>`, the orchestrator completion id of the turn this event belongs to. Null for `ping`."
+        },
+        "agent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Agent"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The agent that produced the event. Null for `turn.*`, `ping`, `approval.response`, and the chat-level `chat.title.updated` and `chat.cron.wakeup` events."
+        },
+        "type": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*([.][a-z][a-z0-9_]*)*$",
+          "description": "Dotted event type namespace of lowercase segments; each segment starts with a letter and may contain letters, digits and underscores. Known types are the `$defs` entries of this document; an unknown or future type is valid and ignored by clients (additive compatibility within `v`)."
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Payload specific to the `type`. See the per-type `$defs` entries for the strict payload shapes."
+        }
+      }
+    },
+    "Dictionary": {
+      "type": "object",
+      "maxProperties": 10000,
+      "propertyNames": {
+        "pattern": "^\\[(AGE|AMOUNT|BUILDINGNUM|CATASTO|CF|CITY|CREDITCARDNUMBER|DATE|DOCID|EMAIL|FULLNAME|GENDER|IBAN|ID_DOC|IPADDR|ORG|PIVA|PROVINCE|STREET|TARGA|TELEPHONENUM|TIME|URL|ZIPCODE)_[1-9][0-9]{0,8}\\]$"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 4096
+      }
+    },
+    "Agent": {
+      "type": "object",
+      "description": "A running agent instance, not a definition. A team may run two instances of the same role in parallel, so `instance_id` is unique per running agent, `name` identifies the role and `parent_id` links the tree. The root orchestrator has `parent_id: null`.",
+      "required": [
+        "instance_id",
+        "name",
+        "role",
+        "parent_id"
+      ],
+      "properties": {
+        "instance_id": {
+          "type": "string",
+          "pattern": "^ag_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$",
+          "description": "Running agent instance id `ag_<ulid>`, unique per turn."
+        },
+        "name": {
+          "type": "string",
+          "description": "Role name of the agent, for example `researcher`."
+        },
+        "role": {
+          "type": "string",
+          "description": "Role in the team: `orchestrator` for the root, `member` for subagents."
+        },
+        "parent_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^ag_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$",
+          "description": "`instance_id` of the delegating parent, null for the root orchestrator."
+        },
+        "model": {
+          "type": "string",
+          "description": "Selected logical model id, present on `agent.started`. Internal adapter, provider key and upstream model ids never replace this value."
+        }
+      }
+    },
+    "Usage": {
+      "type": "object",
+      "description": "Usage and cost summary carried by `agent.done`, `agent.tool.complete` and the terminal turn events (`turn.completed`, `turn.cancelled`, `turn.failed`). The terminal turn events also carry the chat lifetime totals (`chat_usage`, `chat_cost`).",
+      "required": [
+        "input_tokens",
+        "output_tokens",
+        "cost_usd",
+        "duration_ms"
+      ],
+      "properties": {
+        "input_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Input tokens consumed."
+        },
+        "output_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Output tokens produced."
+        },
+        "cost_usd": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Legacy provider USD cost; null when unknown. Authoritative usage_cost preserves per-currency decimal totals and provenance; no billing."
+        },
+        "duration_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Wall clock duration of the work in milliseconds."
+        },
+        "sprite_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0,
+          "description": "Time spent in the ephemeral Sprite sandbox, 0 when no code tool ran."
+        },
+        "sprite_ram_gb_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Sprite RAM billed in GB-milliseconds, 0 when no code tool ran."
+        },
+        "tool_calls": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Tool invocations counted in the usage window."
+        },
+        "billing": {
+          "$ref": "#/$defs/BillingState"
+        },
+        "usage_cost": {
+          "$ref": "#/$defs/UsageCost"
+        }
+      }
+    },
+    "ToolKind": {
+      "type": "string",
+      "enum": [
+        "server",
+        "client",
+        "knowledge",
+        "code"
+      ],
+      "description": "Tool kind discriminator of the `agent.tool.*` family: `server` is executed by the platform, `client` by the client, `knowledge` reads and writes wiki, skills and memory, `code` runs in the ephemeral Sprite sandbox."
+    },
+    "ping": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "No payload. Emitted periodically to keep proxies and load balancers from closing idle streams."
+    },
+    "chat.title.updated": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Persisted chat title update produced by the orchestrator during the turn, before the first assistant response.",
+      "required": [
+        "title"
+      ],
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "^[^\\r\\n\u000b\f\u0085\u2028\u2029]*[^\\s\u0085\u2028\u2029][^\\r\\n\u000b\f\u0085\u2028\u2029]*$",
+          "description": "Server-normalized, nonblank, single-line chat title of at most 255 Unicode code points."
+        }
+      }
+    },
+    "turn.started": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "turn_id",
+        "input"
+      ],
+      "properties": {
+        "turn_id": {
+          "type": "string",
+          "pattern": "^cmpl_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$",
+          "description": "Turn id `cmpl_<ulid>`, the orchestrator completion id, unique within the chat."
+        },
+        "input": {
+          "type": "string",
+          "description": "The user message that triggered the turn. There is no separate input event."
+        },
+        "source": {
+          "type": "string",
+          "enum": [
+            "user",
+            "cron"
+          ],
+          "description": "Present as `cron` only when a scheduled wakeup opened the turn; absent means a user message."
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ChatAttachmentManifestEvent"
+          }
+        }
+      }
+    },
+    "turn.completed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "turn_id",
+        "usage",
+        "cost",
+        "chat_usage",
+        "chat_cost",
+        "finish_reason"
+      ],
+      "properties": {
+        "turn_id": {
+          "type": "string",
+          "pattern": "^cmpl_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$",
+          "description": "Turn id `cmpl_<ulid>`."
+        },
+        "usage": {
+          "$ref": "#/$defs/Usage",
+          "description": "Turn totals."
+        },
+        "cost": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Turn total cost in USD, mirrors `usage.cost_usd`."
+        },
+        "chat_usage": {
+          "$ref": "#/$defs/Usage",
+          "description": "Chat lifetime totals accumulated over every turn of the chat, inclusive of this turn."
+        },
+        "chat_cost": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Chat lifetime cost in USD, mirrors `chat_usage.cost_usd`. Informational only: no cumulative budget exists, a chat is never throttled or refused for its accumulated turns."
+        },
+        "finish_reason": {
+          "type": "string",
+          "description": "Why the turn ended, for example `completed`."
+        },
+        "anonymize": {
+          "type": "boolean",
+          "const": true
+        },
+        "dictionary_revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "dictionary_delta": {
+          "$ref": "#/$defs/Dictionary"
+        },
+        "billing": {
+          "$ref": "#/$defs/BillingState"
+        },
+        "usage_cost": {
+          "$ref": "#/$defs/UsageCost"
+        }
+      }
+    },
+    "turn.cancelled": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "turn_id",
+        "reason",
+        "usage",
+        "cost",
+        "chat_usage",
+        "chat_cost"
+      ],
+      "properties": {
+        "turn_id": {
+          "type": "string",
+          "pattern": "^cmpl_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$",
+          "description": "Turn id `cmpl_<ulid>`."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Why the turn was cancelled, for example `user_cancelled`."
+        },
+        "anonymize": {
+          "type": "boolean",
+          "const": true
+        },
+        "dictionary_revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "dictionary_delta": {
+          "$ref": "#/$defs/Dictionary"
+        },
+        "usage": {
+          "$ref": "#/$defs/Usage",
+          "description": "Turn totals up to the cancellation."
+        },
+        "cost": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Turn total cost in USD up to the cancellation."
+        },
+        "chat_usage": {
+          "$ref": "#/$defs/Usage",
+          "description": "Chat lifetime totals accumulated over every turn of the chat."
+        },
+        "chat_cost": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Chat lifetime cost in USD, mirrors `chat_usage.cost_usd`. Informational only."
+        },
+        "billing": {
+          "$ref": "#/$defs/BillingState"
+        },
+        "usage_cost": {
+          "$ref": "#/$defs/UsageCost"
+        }
+      }
+    },
+    "turn.failed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "turn_id",
+        "code",
+        "message",
+        "usage",
+        "cost",
+        "chat_usage",
+        "chat_cost"
+      ],
+      "properties": {
+        "turn_id": {
+          "type": "string",
+          "pattern": "^cmpl_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$",
+          "description": "Turn id `cmpl_<ulid>`."
+        },
+        "code": {
+          "type": "string",
+          "description": "Machine-readable failure code."
+        },
+        "message": {
+          "type": "string",
+          "description": "Human-readable failure message."
+        },
+        "anonymize": {
+          "type": "boolean",
+          "const": true
+        },
+        "dictionary_revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "dictionary_delta": {
+          "$ref": "#/$defs/Dictionary"
+        },
+        "usage": {
+          "$ref": "#/$defs/Usage",
+          "description": "Turn totals up to the failure."
+        },
+        "cost": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Turn total cost in USD up to the failure."
+        },
+        "chat_usage": {
+          "$ref": "#/$defs/Usage",
+          "description": "Chat lifetime totals accumulated over every turn of the chat."
+        },
+        "chat_cost": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Chat lifetime cost in USD, mirrors `chat_usage.cost_usd`. Informational only."
+        },
+        "billing": {
+          "$ref": "#/$defs/BillingState"
+        },
+        "usage_cost": {
+          "$ref": "#/$defs/UsageCost"
+        }
+      }
+    },
+    "turn.anonymization.started": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Pre-turn.started phase of an admitted anonymize:true turn entering initial anonymization. Not a success signal: emitted ahead of blocking analysis and before initial history or input anonymization, null agent, positive chat seq, bound envelope turn id.",
+      "required": [
+        "turn_id"
+      ],
+      "properties": {
+        "turn_id": {
+          "type": "string",
+          "pattern": "^cmpl_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$"
+        }
+      }
+    },
+    "turn.anonymization.finished": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Outcome of the initial privacy preflight for an admitted anonymize:true turn, emitted once immediately after turn.started and the initial turn.dictionary.delta. Status is succeeded only after local validation, analyzer work, encrypted commits and preflight finish successfully; failed for setup, analyzer, storage or preparation errors; cancelled for user or parent cancellation during preflight. Snapshot at phase completion; later provider or tool failure or cancellation does not change it. Null agent, positive chat seq, bound envelope turn id.",
+      "required": [
+        "turn_id",
+        "status"
+      ],
+      "properties": {
+        "turn_id": {
+          "type": "string",
+          "pattern": "^cmpl_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "succeeded",
+            "failed",
+            "cancelled"
+          ]
+        }
+      }
+    },
+    "turn.dictionary.delta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "turn_id",
+        "dictionary_delta",
+        "dictionary_revision"
+      ],
+      "properties": {
+        "turn_id": {
+          "type": "string",
+          "pattern": "^cmpl_[0-7][0-9a-hjkmnp-tv-zA-HJ-KMNP-TV-Z]{25}$"
+        },
+        "dictionary_delta": {
+          "$ref": "#/$defs/Dictionary"
+        },
+        "dictionary_revision": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "turn.steered": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "turn_id",
+        "text"
+      ],
+      "properties": {
+        "turn_id": {
+          "type": "string",
+          "pattern": "^cmpl_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$",
+          "description": "Turn id `cmpl_<ulid>`."
+        },
+        "text": {
+          "type": "string",
+          "description": "Guidance injected mid turn."
+        },
+        "target_agent_id": {
+          "type": "string",
+          "pattern": "^ag_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$",
+          "description": "Target agent instance id, absent when the guidance targets the orchestrator."
+        }
+      }
+    },
+    "agent.started": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "role",
+        "model",
+        "parent_id"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Role name of the agent."
+        },
+        "role": {
+          "type": "string",
+          "description": "Role in the team: `orchestrator` or `member`."
+        },
+        "model": {
+          "type": "string",
+          "description": "Selected logical model id for this agent. Internal adapter, provider key and upstream model ids never replace this value."
+        },
+        "parent_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^ag_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$",
+          "description": "`instance_id` of the delegating parent, null for the root orchestrator."
+        }
+      }
+    },
+    "agent.plan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "plan"
+      ],
+      "properties": {
+        "plan": {
+          "type": "string",
+          "description": "The agent's plan for the current task."
+        }
+      }
+    },
+    "agent.text.delta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "delta"
+      ],
+      "properties": {
+        "delta": {
+          "type": "string",
+          "description": "Incremental text fragment."
+        }
+      }
+    },
+    "agent.text.done": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "text"
+      ],
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "Full final text of the agent."
+        }
+      }
+    },
+    "agent.reasoning.delta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "delta"
+      ],
+      "properties": {
+        "delta": {
+          "type": "string",
+          "description": "Incremental reasoning fragment."
+        }
+      }
+    },
+    "agent.reasoning.done": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "text"
+      ],
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "Full final reasoning of the agent."
+        }
+      }
+    },
+    "agent.delegated": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "child_instance_id",
+        "child_name",
+        "mode",
+        "title",
+        "task"
+      ],
+      "properties": {
+        "child_instance_id": {
+          "type": "string",
+          "pattern": "^ag_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$",
+          "description": "`instance_id` of the spawned child, linked to its `agent.started` by `parent_id`."
+        },
+        "child_name": {
+          "type": "string",
+          "description": "Role name of the child agent."
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "foreground",
+            "background"
+          ],
+          "description": "`foreground` blocks the parent until the child completes, `background` interleaves parent and child events."
+        },
+        "title": {
+          "type": "string",
+          "description": "Short 3-5 word task title, from delegate_task description."
+        },
+        "task": {
+          "type": "string",
+          "description": "Full prompt sent to the child, from delegate_task prompt."
+        }
+      }
+    },
+    "agent.tool.start": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "call_id",
+        "tool_name",
+        "kind",
+        "args"
+      ],
+      "properties": {
+        "call_id": {
+          "type": "string",
+          "description": "Tool call id, unique per agent instance within a turn."
+        },
+        "tool_name": {
+          "type": "string",
+          "description": "Tool name, for example `read_wiki`."
+        },
+        "kind": {
+          "$ref": "#/$defs/ToolKind"
+        },
+        "args": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Tool arguments as a JSON object."
+        }
+      }
+    },
+    "agent.tool.delta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "call_id",
+        "delta"
+      ],
+      "properties": {
+        "call_id": {
+          "type": "string",
+          "description": "Tool call id of the running tool."
+        },
+        "delta": {
+          "type": "string",
+          "description": "Incremental tool output fragment (streaming)."
+        }
+      }
+    },
+    "agent.tool.complete": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "call_id",
+        "result",
+        "is_error",
+        "usage"
+      ],
+      "properties": {
+        "call_id": {
+          "type": "string",
+          "description": "Tool call id of the completed tool."
+        },
+        "result": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "object",
+              "additionalProperties": true
+            },
+            {
+              "type": "array"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Tool result. Usually a string; structured tools may return an object or array."
+        },
+        "is_error": {
+          "type": "boolean",
+          "description": "Whether the tool call failed."
+        },
+        "usage": {
+          "$ref": "#/$defs/Usage"
+        }
+      }
+    },
+    "agent.tool.request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "call_id",
+        "tool_name",
+        "kind",
+        "args",
+        "signature"
+      ],
+      "properties": {
+        "call_id": {
+          "type": "string",
+          "pattern": "^tc_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$",
+          "maxLength": 64,
+          "description": "Tool call id `tc_<ulid>` (29 characters), resolved later through `agent.tool.result`."
+        },
+        "tool_name": {
+          "type": "string",
+          "description": "Tool name of the client tool, matching a workspace tool registration."
+        },
+        "kind": {
+          "type": "string",
+          "const": "client",
+          "description": "Always `client` for these requests: the tool is executed by the client, which returns the result."
+        },
+        "args": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Tool arguments as a JSON object."
+        },
+        "signature": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "alg",
+            "kid",
+            "sig"
+          ],
+          "properties": {
+            "alg": {
+              "type": "string",
+              "const": "EdDSA",
+              "description": "Signature algorithm, always EdDSA (Ed25519)."
+            },
+            "kid": {
+              "type": "string",
+              "description": "Key id matching a public key in `/.well-known/jwks.json`."
+            },
+            "sig": {
+              "type": "string",
+              "description": "Unpadded base64url Ed25519 signature over the canonical payload `call_id + \"\\n\" + tool_name + \"\\n\" + canonical_json(args)` per RFC 8785."
+            },
+            "scoped": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "version",
+                "kid",
+                "sig"
+              ],
+              "properties": {
+                "version": {
+                  "type": "integer",
+                  "const": 1,
+                  "description": "Scoped proof version, always 1 for this binding scheme."
+                },
+                "kid": {
+                  "type": "string",
+                  "description": "Key id for the scoped proof, matching a public key in `/.well-known/jwks.json`. Resolved independently from the legacy kid so a key rotation between the two proofs is represented faithfully."
+                },
+                "sig": {
+                  "type": "string",
+                  "description": "Unpadded base64url Ed25519 signature over the scoped canonical payload: the line envai-teams:client-tool:scope:v1, then chat_id, turn_id, call_id, tool_name and canonical_json(args) per RFC 8785, each on its own line in that order."
+                }
+              },
+              "description": "Scoped chat and turn binding proof for foreground ATP v3 client tool requests. The preimage binds the envelope chat_id and turn_id with call_id, tool_name and the canonical args. Detached task events and legacy replayed events carry no scoped proof."
+            }
+          },
+          "description": "EdDSA signature covering the canonical request payload, so the client can verify the request originated from the execution plane before executing. The legacy alg, kid and sig triple does not bind chat_id or turn_id and is not evidence for scope binding. Foreground ATP v3 requests with the advertised capability add the scoped proof under signature.scoped."
+        }
+      }
+    },
+    "agent.tool.result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "call_id",
+        "output",
+        "is_error"
+      ],
+      "properties": {
+        "call_id": {
+          "type": "string",
+          "pattern": "^tc_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$",
+          "description": "Tool call id `tc_<ulid>` of the resolved client call."
+        },
+        "output": {
+          "type": "string",
+          "description": "Client output delivered to the resumed branch. Echoed from the tool-output endpoint. 128 KiB limit enforced by the gateway.",
+          "maxLength": 131072
+        },
+        "is_error": {
+          "type": "boolean",
+          "description": "Whether the client failed to execute the tool. True also for auto-resolved timeouts, whose output is the error object `{\"code\":\"tool_timeout\",\"message\":...}`."
+        }
+      }
+    },
+    "agent.escalate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "escalation_id",
+        "agent_id",
+        "reason",
+        "tool_name",
+        "args"
+      ],
+      "properties": {
+        "escalation_id": {
+          "type": "string",
+          "description": "Escalation id, echoed by `agent.escalation.result`."
+        },
+        "agent_id": {
+          "type": "string",
+          "description": "`instance_id` of the escalating subagent."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Why the subagent needs a decision."
+        },
+        "tool_name": {
+          "type": "string",
+          "description": "Tool the subagent wants to run."
+        },
+        "args": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Tool arguments as a JSON object."
+        }
+      }
+    },
+    "agent.escalation.result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "escalation_id",
+        "approve",
+        "reason"
+      ],
+      "properties": {
+        "escalation_id": {
+          "type": "string",
+          "description": "Escalation id being resolved."
+        },
+        "approve": {
+          "type": "boolean",
+          "description": "Whether the escalation is approved; the subagent resumes or fails closed."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Decision note relayed to the subagent."
+        }
+      }
+    },
+    "agent.artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "artifact_id",
+        "name",
+        "media_type",
+        "size"
+      ],
+      "properties": {
+        "artifact_id": {
+          "type": "string",
+          "description": "Artifact id."
+        },
+        "path": {
+          "type": "string",
+          "pattern": "^/artifact/.+",
+          "description": "Workspace path for generic registered output, absent for generation-scoped media."
+        },
+        "generation_id": {
+          "type": "string",
+          "description": "Generation-scoped media identifier; resolve through the authenticated images status API."
+        },
+        "expires_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable generation expiry, not renewed by registration or replay."
+        },
+        "name": {
+          "type": "string",
+          "description": "Artifact file name."
+        },
+        "media_type": {
+          "type": "string",
+          "description": "MIME type of the artifact, for example `text/markdown`."
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Artifact size in bytes."
+        }
+      }
+    },
+    "agent.artifact.mutation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "artifact_id",
+        "path",
+        "operation"
+      ],
+      "properties": {
+        "artifact_id": {
+          "type": "string",
+          "description": "Scoped incarnation key, stable across overwrite and delete and distinct on recreate. Never a raw producer identity."
+        },
+        "path": {
+          "type": "string",
+          "pattern": "^/artifact/.+",
+          "description": "Canonical workspace path of the mutated artifact file."
+        },
+        "operation": {
+          "type": "string",
+          "enum": [
+            "created",
+            "updated",
+            "deleted"
+          ],
+          "description": "Committed ordinary artifact operation."
+        }
+      }
+    },
+    "agent.context.compacting": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Context compaction begins. All fields are optional telemetry carried by the current implementation; a client must not require any of them.",
+      "properties": {
+        "turn_id": {
+          "type": "string",
+          "pattern": "^cmpl_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$",
+          "description": "Turn id `cmpl_<ulid>` the compaction belongs to."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Why compaction triggered, for example `tokens`."
+        },
+        "context_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Pre-compaction estimate of the context tokens."
+        },
+        "threshold_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Token count that triggered compaction: `window_tokens` times `threshold`."
+        },
+        "window_tokens": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Model context window in tokens."
+        },
+        "threshold": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "description": "Fraction of the context window that triggers compaction, in (0, 1]."
+        }
+      }
+    },
+    "agent.context.compacted": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "new_context"
+      ],
+      "properties": {
+        "new_context": {
+          "type": "string",
+          "description": "The summarized context that replaces the pruned history."
+        },
+        "turn_id": {
+          "type": "string",
+          "pattern": "^cmpl_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$",
+          "description": "Turn id `cmpl_<ulid>` the compaction belongs to."
+        },
+        "context_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Pre-compaction estimate of the context tokens that were summarized."
+        }
+      }
+    },
+    "agent.done": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "summary",
+        "usage",
+        "duration_ms"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "description": "Outcome of the agent's work, for example `completed`."
+        },
+        "summary": {
+          "type": "string",
+          "description": "Short summary of what the agent did."
+        },
+        "usage": {
+          "$ref": "#/$defs/Usage"
+        },
+        "duration_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Wall clock duration of the agent's work in milliseconds."
+        },
+        "requested_model": {
+          "type": "string",
+          "description": "Exposed on SSE only with native-tasks-v1. Selected logical root model ID for provider requests and current billing medians. With strict_model and no explicit model this is the configured ID without resolver fallback; an explicit model is exact without fallback. Internal route metadata is never exposed here."
+        },
+        "model": {
+          "type": "string",
+          "description": "Exposed on SSE only with native-tasks-v1. Last nonempty model ID reported by the provider for the root agent. Canonical aliases or suffixes may differ from requested_model and never rewrite it; omitted if no provider model was reported, without inventing an observed model."
+        }
+      }
+    },
+    "agent.failed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "message"
+      ],
+      "properties": {
+        "code": {
+          "type": "string",
+          "description": "Machine-readable failure code."
+        },
+        "message": {
+          "type": "string",
+          "description": "Human-readable failure message."
+        }
+      }
+    },
+    "approval.request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "approval_id",
+        "origin_agent_id",
+        "tool_name",
+        "args",
+        "reason",
+        "deadline"
+      ],
+      "properties": {
+        "approval_id": {
+          "type": "string",
+          "description": "Approval id, resolved later through the approval endpoint."
+        },
+        "origin_agent_id": {
+          "type": "string",
+          "description": "`instance_id` of the agent that asked. The orchestrator itself for self initiated approvals, the escalating subagent when the orchestrator escalates on its behalf."
+        },
+        "tool_name": {
+          "type": "string",
+          "description": "Tool the agent wants to run."
+        },
+        "args": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Tool arguments as a JSON object."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Why the approval is required."
+        },
+        "deadline": {
+          "type": "string",
+          "format": "date-time",
+          "description": "RFC 3339 deadline; an approval that reaches it emits `approval.expire` and the branch fails closed."
+        }
+      }
+    },
+    "approval.response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "approval_id",
+        "approve",
+        "reason"
+      ],
+      "properties": {
+        "approval_id": {
+          "type": "string",
+          "description": "Approval id being resolved."
+        },
+        "approve": {
+          "type": "boolean",
+          "description": "Whether the action is approved."
+        },
+        "reason": {
+          "type": "string",
+          "description": "User note attached to the decision. Echoed from the approval endpoint."
+        }
+      }
+    },
+    "approval.expire": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "approval_id"
+      ],
+      "properties": {
+        "approval_id": {
+          "type": "string",
+          "description": "Approval id that reached its deadline; the branch fails closed."
+        }
+      }
+    },
+    "Event": {
+      "type": "object",
+      "description": "One event envelope discriminated by `type`. The union is additive: for each known `type` the matching payload validates strictly, while an unknown or future `type` validates as a plain envelope (see the last member) so the stream stays forward compatible.",
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "ping"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "seq": {
+                "const": 0
+              },
+              "turn_id": {
+                "type": "null"
+              },
+              "agent": {
+                "type": "null"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "seq": {
+                "minimum": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "turn.started",
+                  "turn.completed",
+                  "turn.cancelled",
+                  "turn.failed",
+                  "turn.steered",
+                  "turn.dictionary.delta",
+                  "turn.anonymization.started",
+                  "turn.anonymization.finished",
+                  "chat.title.updated",
+                  "chat.cron.wakeup",
+                  "agent.started",
+                  "agent.plan",
+                  "agent.text.delta",
+                  "agent.text.done",
+                  "agent.reasoning.delta",
+                  "agent.reasoning.done",
+                  "agent.delegated",
+                  "agent.tool.start",
+                  "agent.tool.delta",
+                  "agent.tool.complete",
+                  "agent.tool.request",
+                  "agent.tool.result",
+                  "agent.escalate",
+                  "agent.escalation.result",
+                  "agent.artifact",
+                  "agent.artifact.mutation",
+                  "agent.context.compacting",
+                  "agent.context.compacted",
+                  "agent.done",
+                  "agent.failed",
+                  "approval.request",
+                  "approval.response",
+                  "approval.expire"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "turn_id": {
+                "type": "string",
+                "pattern": "^cmpl_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$"
+              }
+            }
+          }
+        }
+      ],
+      "oneOf": [
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "ping"
+                },
+                "data": {
+                  "$ref": "#/$defs/ping"
+                },
+                "agent": {
+                  "type": "null"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "chat.title.updated"
+                },
+                "data": {
+                  "$ref": "#/$defs/chat.title.updated"
+                },
+                "agent": {
+                  "type": "null"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "turn.started"
+                },
+                "data": {
+                  "$ref": "#/$defs/turn.started"
+                },
+                "agent": {
+                  "type": "null"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "turn.completed"
+                },
+                "data": {
+                  "$ref": "#/$defs/turn.completed"
+                },
+                "agent": {
+                  "type": "null"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "turn.cancelled"
+                },
+                "data": {
+                  "$ref": "#/$defs/turn.cancelled"
+                },
+                "agent": {
+                  "type": "null"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "turn.failed"
+                },
+                "data": {
+                  "$ref": "#/$defs/turn.failed"
+                },
+                "agent": {
+                  "type": "null"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "turn.steered"
+                },
+                "data": {
+                  "$ref": "#/$defs/turn.steered"
+                },
+                "agent": {
+                  "type": "null"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "turn.dictionary.delta"
+                },
+                "data": {
+                  "$ref": "#/$defs/turn.dictionary.delta"
+                },
+                "agent": {
+                  "type": "null"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "turn.anonymization.started"
+                },
+                "data": {
+                  "$ref": "#/$defs/turn.anonymization.started"
+                },
+                "agent": {
+                  "type": "null"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "turn.anonymization.finished"
+                },
+                "data": {
+                  "$ref": "#/$defs/turn.anonymization.finished"
+                },
+                "agent": {
+                  "type": "null"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "agent.started"
+                },
+                "data": {
+                  "$ref": "#/$defs/agent.started"
+                },
+                "agent": {
+                  "$ref": "#/$defs/Agent"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "agent.plan"
+                },
+                "data": {
+                  "$ref": "#/$defs/agent.plan"
+                },
+                "agent": {
+                  "$ref": "#/$defs/Agent"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "agent.text.delta"
+                },
+                "data": {
+                  "$ref": "#/$defs/agent.text.delta"
+                },
+                "agent": {
+                  "$ref": "#/$defs/Agent"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "agent.text.done"
+                },
+                "data": {
+                  "$ref": "#/$defs/agent.text.done"
+                },
+                "agent": {
+                  "$ref": "#/$defs/Agent"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "agent.reasoning.delta"
+                },
+                "data": {
+                  "$ref": "#/$defs/agent.reasoning.delta"
+                },
+                "agent": {
+                  "$ref": "#/$defs/Agent"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "agent.reasoning.done"
+                },
+                "data": {
+                  "$ref": "#/$defs/agent.reasoning.done"
+                },
+                "agent": {
+                  "$ref": "#/$defs/Agent"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "agent.delegated"
+                },
+                "data": {
+                  "$ref": "#/$defs/agent.delegated"
+                },
+                "agent": {
+                  "$ref": "#/$defs/Agent"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "agent.tool.start"
+                },
+                "data": {
+                  "$ref": "#/$defs/agent.tool.start"
+                },
+                "agent": {
+                  "$ref": "#/$defs/Agent"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "agent.tool.delta"
+                },
+                "data": {
+                  "$ref": "#/$defs/agent.tool.delta"
+                },
+                "agent": {
+                  "$ref": "#/$defs/Agent"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "agent.tool.complete"
+                },
+                "data": {
+                  "$ref": "#/$defs/agent.tool.complete"
+                },
+                "agent": {
+                  "$ref": "#/$defs/Agent"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "agent.tool.request"
+                },
+                "data": {
+                  "$ref": "#/$defs/agent.tool.request"
+                },
+                "agent": {
+                  "$ref": "#/$defs/Agent"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "agent.tool.result"
+                },
+                "data": {
+                  "$ref": "#/$defs/agent.tool.result"
+                },
+                "agent": {
+                  "$ref": "#/$defs/Agent"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "agent.escalate"
+                },
+                "data": {
+                  "$ref": "#/$defs/agent.escalate"
+                },
+                "agent": {
+                  "$ref": "#/$defs/Agent"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "agent.escalation.result"
+                },
+                "data": {
+                  "$ref": "#/$defs/agent.escalation.result"
+                },
+                "agent": {
+                  "$ref": "#/$defs/Agent"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "agent.artifact"
+                },
+                "data": {
+                  "$ref": "#/$defs/agent.artifact"
+                },
+                "agent": {
+                  "$ref": "#/$defs/Agent"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "agent.artifact.mutation"
+                },
+                "data": {
+                  "$ref": "#/$defs/agent.artifact.mutation"
+                },
+                "agent": {
+                  "$ref": "#/$defs/Agent"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "agent.context.compacting"
+                },
+                "data": {
+                  "$ref": "#/$defs/agent.context.compacting"
+                },
+                "agent": {
+                  "$ref": "#/$defs/Agent"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "agent.context.compacted"
+                },
+                "data": {
+                  "$ref": "#/$defs/agent.context.compacted"
+                },
+                "agent": {
+                  "$ref": "#/$defs/Agent"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "agent.done"
+                },
+                "data": {
+                  "$ref": "#/$defs/agent.done"
+                },
+                "agent": {
+                  "$ref": "#/$defs/Agent"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "agent.failed"
+                },
+                "data": {
+                  "$ref": "#/$defs/agent.failed"
+                },
+                "agent": {
+                  "$ref": "#/$defs/Agent"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "approval.request"
+                },
+                "data": {
+                  "$ref": "#/$defs/approval.request"
+                },
+                "agent": {
+                  "$ref": "#/$defs/Agent"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "approval.response"
+                },
+                "data": {
+                  "$ref": "#/$defs/approval.response"
+                },
+                "agent": {
+                  "type": "null"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "approval.expire"
+                },
+                "data": {
+                  "$ref": "#/$defs/approval.expire"
+                },
+                "agent": {
+                  "$ref": "#/$defs/Agent"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "task.started"
+                },
+                "data": {
+                  "$ref": "#/$defs/task.started"
+                },
+                "turn_id": {
+                  "type": "null"
+                },
+                "agent": {
+                  "type": "null"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "task.event"
+                },
+                "data": {
+                  "$ref": "#/$defs/task.event"
+                },
+                "turn_id": {
+                  "type": "null"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "task.completed"
+                },
+                "data": {
+                  "$ref": "#/$defs/task.completed"
+                },
+                "turn_id": {
+                  "type": "null"
+                },
+                "agent": {
+                  "type": "null"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "task.failed"
+                },
+                "data": {
+                  "$ref": "#/$defs/task.failed"
+                },
+                "turn_id": {
+                  "type": "null"
+                },
+                "agent": {
+                  "type": "null"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "task.cancelled"
+                },
+                "data": {
+                  "$ref": "#/$defs/task.cancelled"
+                },
+                "turn_id": {
+                  "type": "null"
+                },
+                "agent": {
+                  "type": "null"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "chat.delivery.queued"
+                },
+                "data": {
+                  "$ref": "#/$defs/chat.delivery.queued"
+                },
+                "turn_id": {
+                  "type": "null"
+                },
+                "agent": {
+                  "type": "null"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "chat.delivery.delivered"
+                },
+                "data": {
+                  "$ref": "#/$defs/chat.delivery.delivered"
+                },
+                "turn_id": {
+                  "type": "null"
+                },
+                "agent": {
+                  "type": "null"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "chat.cron.wakeup"
+                },
+                "data": {
+                  "$ref": "#/$defs/chat.cron.wakeup"
+                },
+                "agent": {
+                  "type": "null"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "billing.limit_reached"
+                },
+                "data": {
+                  "$ref": "#/$defs/billing.limit_reached"
+                },
+                "agent": {
+                  "type": "null"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "billing.credit_exhausted"
+                },
+                "data": {
+                  "$ref": "#/$defs/billing.credit_exhausted"
+                },
+                "agent": {
+                  "type": "null"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "not": {
+                "properties": {
+                  "type": {
+                    "enum": [
+                      "ping",
+                      "turn.started",
+                      "turn.completed",
+                      "turn.cancelled",
+                      "turn.failed",
+                      "turn.steered",
+                      "turn.dictionary.delta",
+                      "turn.anonymization.started",
+                      "turn.anonymization.finished",
+                      "chat.title.updated",
+                      "agent.started",
+                      "agent.plan",
+                      "agent.text.delta",
+                      "agent.text.done",
+                      "agent.reasoning.delta",
+                      "agent.reasoning.done",
+                      "agent.delegated",
+                      "agent.tool.start",
+                      "agent.tool.delta",
+                      "agent.tool.complete",
+                      "agent.tool.request",
+                      "agent.tool.result",
+                      "agent.escalate",
+                      "agent.escalation.result",
+                      "agent.artifact",
+                      "agent.artifact.mutation",
+                      "agent.context.compacting",
+                      "agent.context.compacted",
+                      "agent.done",
+                      "agent.failed",
+                      "approval.request",
+                      "approval.response",
+                      "approval.expire",
+                      "task.started",
+                      "task.event",
+                      "task.completed",
+                      "task.failed",
+                      "task.cancelled",
+                      "chat.delivery.queued",
+                      "chat.delivery.delivered",
+                      "chat.cron.wakeup",
+                      "billing.limit_reached",
+                      "billing.credit_exhausted"
+                    ]
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              }
+            }
+          ],
+          "description": "Unknown or future event type. Accepted verbatim: clients ignore what they do not know (additive compatibility within `v`)."
+        }
+      ]
+    },
+    "BillingState": {
+      "type": "object",
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "inactive"
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "CurrencyAmount": {
+      "type": "object",
+      "required": [
+        "currency",
+        "amount"
+      ],
+      "properties": {
+        "currency": {
+          "type": "string",
+          "pattern": "^[A-Z]{3}$"
+        },
+        "amount": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?$"
+        }
+      },
+      "additionalProperties": true
+    },
+    "UsageCost": {
+      "type": "object",
+      "required": [
+        "status",
+        "basis",
+        "scope_status",
+        "revision",
+        "as_of",
+        "invocation_count",
+        "pending_invocation_count",
+        "totals",
+        "priced_subtotals"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "pending",
+            "complete"
+          ]
+        },
+        "basis": {
+          "type": "string",
+          "enum": [
+            "reported",
+            "calculated",
+            "mixed",
+            "none"
+          ]
+        },
+        "scope_status": {
+          "type": "string",
+          "enum": [
+            "open",
+            "closed"
+          ]
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "as_of": {
+          "type": "string"
+        },
+        "invocation_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pending_invocation_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "totals": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/CurrencyAmount"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "priced_subtotals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CurrencyAmount"
+          }
+        }
+      },
+      "additionalProperties": true,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "complete"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "scope_status": {
+                "const": "closed"
+              },
+              "pending_invocation_count": {
+                "const": 0
+              },
+              "totals": {
+                "type": "array"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "totals": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "ChatAttachmentManifestEvent": {
+      "type": "object",
+      "required": [
+        "attachment_id",
+        "original_name",
+        "revision",
+        "sha256",
+        "bytes",
+        "conversion"
+      ],
+      "properties": {
+        "attachment_id": {
+          "type": "string"
+        },
+        "original_name": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "conversion": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    },
+    "task.started": {
+      "type": "object",
+      "required": [
+        "task_id",
+        "origin_turn_id"
+      ],
+      "properties": {
+        "task_id": {
+          "type": "string"
+        },
+        "origin_turn_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "task.event": {
+      "type": "object",
+      "required": [
+        "task_id",
+        "origin_turn_id",
+        "event_type",
+        "event_payload"
+      ],
+      "properties": {
+        "task_id": {
+          "type": "string"
+        },
+        "origin_turn_id": {
+          "type": "string"
+        },
+        "event_type": {
+          "type": "string"
+        },
+        "event_payload": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": true
+    },
+    "task.completed": {
+      "type": "object",
+      "required": [
+        "task_id",
+        "origin_turn_id",
+        "status",
+        "output",
+        "error"
+      ],
+      "properties": {
+        "task_id": {
+          "type": "string"
+        },
+        "origin_turn_id": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "completed",
+            "blocked",
+            "failed",
+            "cancelled"
+          ]
+        },
+        "output": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        },
+        "result_turn_id": {
+          "type": "string",
+          "description": "Final coordinator turn for a cross-team job, when available. May be empty for a task without a final coordinator turn."
+        }
+      },
+      "additionalProperties": true
+    },
+    "task.failed": {
+      "type": "object",
+      "required": [
+        "task_id",
+        "origin_turn_id",
+        "status",
+        "output",
+        "error"
+      ],
+      "properties": {
+        "task_id": {
+          "type": "string"
+        },
+        "origin_turn_id": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "completed",
+            "blocked",
+            "failed",
+            "cancelled"
+          ]
+        },
+        "output": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        },
+        "result_turn_id": {
+          "type": "string",
+          "description": "Final coordinator turn for a cross-team job, when available. May be empty for a task without a final coordinator turn."
+        }
+      },
+      "additionalProperties": true
+    },
+    "task.cancelled": {
+      "type": "object",
+      "required": [
+        "task_id",
+        "origin_turn_id",
+        "status",
+        "output",
+        "error"
+      ],
+      "properties": {
+        "task_id": {
+          "type": "string"
+        },
+        "origin_turn_id": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "completed",
+            "blocked",
+            "failed",
+            "cancelled"
+          ]
+        },
+        "output": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        },
+        "result_turn_id": {
+          "type": "string",
+          "description": "Final coordinator turn for a cross-team job, when available. May be empty for a task without a final coordinator turn."
+        }
+      },
+      "additionalProperties": true
+    },
+    "chat.delivery.queued": {
+      "type": "object",
+      "required": [
+        "task_id",
+        "origin_turn_id",
+        "status",
+        "event_id"
+      ],
+      "properties": {
+        "task_id": {
+          "type": "string"
+        },
+        "origin_turn_id": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "completed",
+            "blocked",
+            "failed",
+            "cancelled"
+          ]
+        },
+        "event_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "chat.delivery.delivered": {
+      "type": "object",
+      "required": [
+        "task_id",
+        "origin_turn_id",
+        "status",
+        "event_id",
+        "delivery_turn_id"
+      ],
+      "properties": {
+        "task_id": {
+          "type": "string"
+        },
+        "origin_turn_id": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "completed",
+            "blocked",
+            "failed",
+            "cancelled"
+          ]
+        },
+        "event_id": {
+          "type": "string"
+        },
+        "delivery_turn_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "chat.cron.wakeup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cron_id",
+        "occurrence_id",
+        "scheduled_at",
+        "delivered_at",
+        "prompt",
+        "target_mode",
+        "dispatch_mode"
+      ],
+      "properties": {
+        "cron_id": {
+          "type": "string",
+          "pattern": "^cron_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$"
+        },
+        "occurrence_id": {
+          "type": "string",
+          "pattern": "^occ_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$"
+        },
+        "scheduled_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "delivered_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16000,
+          "pattern": "\\S"
+        },
+        "target_mode": {
+          "type": "string",
+          "enum": [
+            "same_chat",
+            "new_chat"
+          ]
+        },
+        "dispatch_mode": {
+          "type": "string",
+          "enum": [
+            "turn_started",
+            "turn_injected"
+          ]
+        }
+      }
+    },
+    "billing.limit_reached": {
+      "type": "object",
+      "description": "Payload of `billing.limit_reached`: a project or API key spend cap refused paid work. `amount` and `remaining` describe the refusal's own scope only; sibling scopes are never exposed.",
+      "additionalProperties": false,
+      "required": [
+        "reason",
+        "scope",
+        "currency"
+      ],
+      "properties": {
+        "reason": {
+          "type": "string",
+          "enum": [
+            "limit_reached",
+            "limit_insufficient",
+            "limit_reserved"
+          ],
+          "description": "`limit_reached` when the cap remainder is zero, `limit_insufficient` when the remainder is positive but below the next step cost, `limit_reserved` when the positive remainder is fully held by active reservations."
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "project",
+            "api_key"
+          ]
+        },
+        "currency": {
+          "type": "string",
+          "pattern": "^[A-Z]{3}$"
+        },
+        "reset_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "description": "When the reached cap resets; null for a lifetime cap."
+        },
+        "amount": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+          "description": "Own-scope cap amount as a decimal string."
+        },
+        "remaining": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+          "description": "Own-scope cap remainder as a decimal string."
+        }
+      }
+    },
+    "billing.credit_exhausted": {
+      "type": "object",
+      "description": "Payload of `billing.credit_exhausted`: company credit refused paid work. Carries no amounts: the company balance is never exposed on the chat stream.",
+      "additionalProperties": false,
+      "required": [
+        "reason",
+        "scope",
+        "currency"
+      ],
+      "properties": {
+        "reason": {
+          "type": "string",
+          "enum": [
+            "financial_review_required",
+            "credit_exhausted",
+            "credit_reserved",
+            "credit_insufficient",
+            "credit_unavailable"
+          ],
+          "description": "Distinguishes a company under financial review, a truly exhausted balance, credit fully held by reservations, and credit positive but below the next step cost, without claiming a balance."
+        },
+        "scope": {
+          "type": "string",
+          "const": "company"
+        },
+        "currency": {
+          "type": "string",
+          "pattern": "^[A-Z]{3}$"
+        }
+      }
+    }
+  }
+}

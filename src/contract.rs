@@ -1,0 +1,98 @@
+use crate::Error;
+use serde_json::Value;
+
+pub fn capability_features(document: &Value) -> Result<Vec<String>, Error> {
+    const ERROR: Error =
+        Error::Protocol("capabilities features must be a string array or boolean map");
+    match document.get("features") {
+        Some(Value::Array(entries)) => entries
+            .iter()
+            .map(|value| value.as_str().map(str::to_owned).ok_or(ERROR))
+            .collect(),
+        Some(Value::Object(entries)) => entries
+            .iter()
+            .filter_map(|(name, value)| match value.as_bool() {
+                Some(true) => Some(Ok(name.clone())),
+                Some(false) => None,
+                None => Some(Err(ERROR)),
+            })
+            .collect(),
+        _ => Err(ERROR),
+    }
+}
+use crate::Operation;
+use std::sync::Arc;
+use std::{
+    collections::HashMap,
+    sync::{Mutex, OnceLock},
+};
+
+pub(crate) fn native_mutation(op: Operation) -> Option<(&'static str, &'static [&'static str])> {
+    match op {
+        Operation::DeliverWorkflowResult => Some(("NativeDeliveryRequest", &["native_deliveries"])),
+        Operation::DelegateToTeam => Some((
+            "TeamDelegationRequest",
+            &["cross_team_delegation", "delegated_job_lifecycle"],
+        )),
+        Operation::ClassifyPhase => Some(("PhaseClassificationRequest", &["phase_classification"])),
+        Operation::ClassifyChoice => Some((
+            "ChoiceClassificationRequest",
+            &["finite_choice_classification"],
+        )),
+        Operation::StartIndependentJob => Some(("IndependentJobRequest", &["independent_jobs"])),
+        _ => None,
+    }
+}
+
+pub(crate) fn native_response(op: Operation) -> Option<&'static str> {
+    match op {
+        Operation::DeliverWorkflowResult => Some("NativeDeliveryReceipt"),
+        Operation::DelegateToTeam => Some("TeamDelegationReceipt"),
+        Operation::GetDetachedTask => Some("DetachedTaskSnapshot"),
+        Operation::ClassifyPhase => Some("PhaseClassificationResult"),
+        Operation::ClassifyChoice => Some("ChoiceClassificationResult"),
+        Operation::StartIndependentJob => Some("IndependentJobReceipt"),
+        _ => None,
+    }
+}
+
+pub(crate) fn validate_schema(name: &'static str, value: &Value) -> Result<(), Error> {
+    static VALIDATORS: OnceLock<Mutex<HashMap<&'static str, Arc<jsonschema::Validator>>>> =
+        OnceLock::new();
+    let validator = {
+        let mut cache = VALIDATORS
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .map_err(|_| Error::Protocol("contract validator unavailable"))?;
+        if let Some(validator) = cache.get(name) {
+            validator.clone()
+        } else {
+            let openapi: Value = serde_json::from_str(include_str!("../contracts/openapi.json"))?;
+            let root = serde_json::json!({
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "components": openapi["components"],
+                "$ref": format!("#/components/schemas/{name}")
+            });
+            let compiled = Arc::new(
+                jsonschema::options()
+                    .should_validate_formats(true)
+                    .build(&root)
+                    .map_err(|_| Error::Protocol("contract schema unavailable"))?,
+            );
+            cache.insert(name, compiled.clone());
+            compiled
+        }
+    };
+    if validator.is_valid(value) {
+        Ok(())
+    } else {
+        Err(Error::Protocol(
+            "payload does not match the published contract",
+        ))
+    }
+}
+pub(crate) fn native_extension(params: &crate::Params) -> bool {
+    params.headers.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("x-envai-extensions") && value == "native-tasks-v1"
+    })
+}
