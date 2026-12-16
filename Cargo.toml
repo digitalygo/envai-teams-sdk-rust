@@ -28,7 +28,7 @@ tempfile = "3"
 libc = "0.2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 ring = "0.17"
-base64 = "0.22"
+base64 = "0.23"
 jsonschema = { version = "0.29", default-features = false }
 
 [dev-dependencies]
