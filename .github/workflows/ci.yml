@@ -40,7 +40,7 @@ jobs:
           POSTGRES_PASSWORD: envai-test-only
           POSTGRES_DB: envai_sdk_test
         ports:
-          - 5432/tcp
+          - '5432'
         options: >-
           --health-cmd "pg_isready -U envai -d envai_sdk_test"
           --health-interval 5s --health-timeout 5s --health-retries 15
@@ -52,13 +52,10 @@ jobs:
           MYSQL_USER: envai
           MYSQL_PASSWORD: envai-test-only
         ports:
-          - 3306/tcp
+          - '3306'
         options: >-
           --health-cmd "mysql -uenvai -penvai-test-only -e 'SELECT 1' envai_sdk_test"
           --health-interval 5s --health-timeout 5s --health-retries 20
-    env:
-      ENVAI_TEST_POSTGRES_DSN: postgres://envai:envai-test-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/envai_sdk_test
-      ENVAI_TEST_MYSQL_DSN: mysql://envai:envai-test-only@127.0.0.1:${{ job.services.mysql.ports[3306] }}/envai_sdk_test
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -81,4 +78,8 @@ jobs:
           docker exec "$MYSQL_CONTAINER" mysql -uenvai -penvai-test-only envai_sdk_test \
             -e 'CREATE TABLE envai_definition_state (scope VARBINARY(191) PRIMARY KEY, snapshot LONGTEXT NOT NULL) ENGINE=InnoDB;
                 CREATE TABLE envai_definition_locks (scope VARBINARY(191) PRIMARY KEY, owner VARCHAR(64) NOT NULL) ENGINE=InnoDB;'
-      - run: cargo +stable test --locked --features tooling-sql --test definition_sql_stores --test postgres_call_store -- --ignored
+      - name: Run PostgreSQL and MySQL integration tests
+        env:
+          ENVAI_TEST_POSTGRES_DSN: postgres://envai:envai-test-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/envai_sdk_test
+          ENVAI_TEST_MYSQL_DSN: mysql://envai:envai-test-only@127.0.0.1:${{ job.services.mysql.ports[3306] }}/envai_sdk_test
+        run: cargo +stable test --locked --features tooling-sql --test definition_sql_stores --test postgres_call_store -- --ignored
