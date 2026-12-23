@@ -10,7 +10,7 @@ repository = "https://github.com/digitalygo/envai-teams-sdk-rust"
 tooling-sql = ["dep:sqlx", "dep:uuid"]
 
 [dependencies]
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "mysql", "sqlite"], optional = true }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "mysql", "sqlite"], optional = true }
 uuid = { version = "1", features = ["v4"], optional = true }
 futures-core = "0.3"
 futures-util = "0.3"
