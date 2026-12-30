@@ -86,6 +86,16 @@ def generated_models(schemas=SCHEMAS, module="models"):
             nullable = field_schema.get("nullable") or isinstance(kind, list) and "null" in kind
             typ = rust_type(field_schema, indirection=True, module=module)
             serde = [f"rename = {quote(wire)}"] if field != wire else []
+            # The deployed model catalog explicitly emits null for an unconfigured
+            # default. Keep the pinned public snapshot intact and apply this narrow
+            # wire compatibility correction to the two required role fields only.
+            if module == "models" and name == "ModelDefaults" and wire in {"orchestrator", "subagent"}:
+                if not required or typ != "String":
+                    raise ValueError(f"Unexpected ModelDefaults.{wire} contract; review compatibility override")
+                nullable = True
+                # Serde's ordinary Option treats missing as None. A custom field
+                # deserializer still accepts null but requires the key to exist.
+                serde.append('deserialize_with = "Option::deserialize"')
             if not required or nullable:
                 typ = f"Option<{typ}>"
             if not required:

@@ -1888,8 +1888,10 @@ pub struct TeamModelEntry {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ModelDefaults {
-    pub orchestrator: String,
-    pub subagent: String,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub orchestrator: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub subagent: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

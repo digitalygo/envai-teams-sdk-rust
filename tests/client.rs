@@ -159,3 +159,52 @@ async fn project_key_management_fails_locally() {
         Err(Error::Unsupported("listApiKeys"))
     ));
 }
+
+#[tokio::test]
+async fn model_catalog_accepts_explicit_null_defaults() {
+    for (response, expected) in [
+        (
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"object\":\"list\",\"data\":[],\"defaults\":{\"orchestrator\":null,\"subagent\":null}}",
+            json!({"orchestrator": null, "subagent": null}),
+        ),
+        (
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"object\":\"list\",\"data\":[],\"defaults\":{\"orchestrator\":\"model/orchestrator\",\"subagent\":null}}",
+            json!({"orchestrator": "model/orchestrator", "subagent": null}),
+        ),
+        (
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"object\":\"list\",\"data\":[],\"defaults\":{\"orchestrator\":null,\"subagent\":\"model/subagent\"}}",
+            json!({"orchestrator": null, "subagent": "model/subagent"}),
+        ),
+        (
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"object\":\"list\",\"data\":[],\"defaults\":{\"orchestrator\":\"model/orchestrator\",\"subagent\":\"model/subagent\"}}",
+            json!({"orchestrator": "model/orchestrator", "subagent": "model/subagent"}),
+        ),
+    ] {
+        let (base, capture) = server(response).await;
+        let client = Client::new(&base, Some("fixture-key"), None).unwrap();
+        let catalog = client.list_models(Params::default()).await.unwrap();
+        assert_eq!(catalog.object, "list");
+        assert!(catalog.data.is_empty());
+        assert_eq!(serde_json::to_value(catalog.defaults).unwrap(), expected);
+        assert!(capture.await.unwrap().starts_with("GET /api/v1/models HTTP/1.1"));
+    }
+}
+
+#[tokio::test]
+async fn model_catalog_rejects_missing_or_malformed_defaults() {
+    for response in [
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"object\":\"list\",\"data\":[]}",
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"object\":\"list\",\"data\":[],\"defaults\":null}",
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"object\":\"list\",\"data\":[],\"defaults\":{\"subagent\":null}}",
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"object\":\"list\",\"data\":[],\"defaults\":{\"orchestrator\":null}}",
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"object\":\"list\",\"data\":[],\"defaults\":{\"orchestrator\":42,\"subagent\":null}}",
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"object\":\"list\",\"data\":[],\"defaults\":{\"orchestrator\":null,\"subagent\":false}}",
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"object\":\"list\",\"data\":[],\"defaults\":{\"orchestrator\":[],\"subagent\":null}}",
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"object\":\"list\",\"data\":[],\"defaults\":{\"orchestrator\":null,\"subagent\":{}}}",
+    ] {
+        let (base, capture) = server(response).await;
+        let client = Client::new(&base, Some("fixture-key"), None).unwrap();
+        assert!(matches!(client.list_models(Params::default()).await, Err(Error::Json(_))));
+        assert!(capture.await.unwrap().starts_with("GET /api/v1/models HTTP/1.1"));
+    }
+}

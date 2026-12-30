@@ -37,6 +37,8 @@ async fn send(base: &str, api_key: &str, chat_id: &str) -> Result<String, envai_
 }
 ```
 
+`Client::list_models` exposes `defaults.orchestrator` and `defaults.subagent` as `Option<String>`. An explicitly null default means the role has no configured default (`None`); both keys must be present in the response. A missing key or non-string, non-null value remains a decoding error.
+
 Check the published operation manifest in `contracts/operations.json` for path, query and header names. Use `Client::stream_chat_events` for live chat output; valid unknown event types retain their payload, and a `task.event` retains its outer task identity. A timeout does not imply a failed or safe-to-repeat server mutation.
 
 ## Validate a checkout
