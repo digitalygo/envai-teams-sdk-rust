@@ -4,7 +4,12 @@ use futures_util::StreamExt;
 use reqwest::{header, multipart, Method, Response};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use std::{collections::BTreeMap, pin::Pin, time::Duration};
+use std::{
+    collections::BTreeMap,
+    pin::Pin,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use url::Url;
 
 #[derive(Debug, thiserror::Error)]
@@ -16,7 +21,7 @@ pub enum Error {
     Parameter(String),
     #[error("wrong request body or response type for {0}")]
     Body(&'static str),
-    #[error("operation unavailable with project credentials: {0}")]
+    #[error("operation unavailable with current credentials: {0}")]
     Unsupported(&'static str),
     #[error("HTTP transport failed")]
     Transport(#[source] reqwest::Error),
@@ -56,6 +61,8 @@ pub enum Payload {
     None,
     Json(Value),
     Multipart(multipart::Form),
+    /// Exact provider callback bytes; accepted only by explicitly scoped callback operations.
+    Raw(Vec<u8>, &'static str),
 }
 
 impl Payload {
@@ -115,22 +122,53 @@ impl RetryPolicy {
 }
 
 #[derive(Clone)]
+pub(crate) enum CredentialScope {
+    Project,
+    Human(Arc<Mutex<Option<header::HeaderValue>>>),
+    Public,
+    Internal,
+    Billing(Arc<[u8]>),
+}
+
+#[derive(Clone)]
 pub struct Client {
     base: Url,
     token: Option<header::HeaderValue>,
     project: Option<header::HeaderValue>,
     http: reqwest::Client,
+    public_http: reqwest::Client,
+    scope: CredentialScope,
     retry: RetryPolicy,
 }
 
 impl Client {
     pub fn new(base: &str, api_key: Option<&str>, project: Option<&str>) -> Result<Self, Error> {
+        Self::new_scoped(base, api_key, project, CredentialScope::Project, false)
+    }
+
+    pub(crate) fn new_scoped(
+        base: &str,
+        api_key: Option<&str>,
+        project: Option<&str>,
+        scope: CredentialScope,
+        trusted_private_http: bool,
+    ) -> Result<Self, Error> {
         let mut base = Url::parse(base).map_err(|_| Error::Config("invalid base URL"))?;
         let is_loopback = matches!(
             base.host_str(),
             Some("localhost" | "127.0.0.1" | "[::1]" | "::1")
         );
-        if (base.scheme() != "https" && !(base.scheme() == "http" && is_loopback))
+        let private_scope = matches!(
+            scope,
+            CredentialScope::Internal | CredentialScope::Billing(_)
+        );
+        if trusted_private_http && !private_scope {
+            return Err(Error::Config(
+                "private HTTP requires an internal service credential",
+            ));
+        }
+        if (base.scheme() != "https"
+            && !(base.scheme() == "http" && (is_loopback || trusted_private_http)))
             || base.host_str().is_none()
             || !base.username().is_empty()
             || base.password().is_some()
@@ -140,6 +178,9 @@ impl Client {
             return Err(Error::Config(
                 "use an HTTPS API base URL or HTTP on loopback",
             ));
+        }
+        if private_scope && !matches!(base.path().trim_end_matches('/'), "" | "/api/v1") {
+            return Err(Error::Config("internal base must be an origin or /api/v1"));
         }
         if base.path() == "/" {
             base.set_path("/api/v1");
@@ -163,15 +204,28 @@ impl Client {
                     .map_err(|_| Error::Config("invalid project ID"))
             })
             .transpose()?;
-        let http = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(10))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
+        let builder = || {
+            reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(10))
+                .redirect(reqwest::redirect::Policy::none())
+        };
+        let public_http = if private_scope {
+            builder().no_proxy().build()?
+        } else {
+            builder().build()?
+        };
+        let http = if matches!(scope, CredentialScope::Human(_)) {
+            builder().cookie_store(true).build()?
+        } else {
+            public_http.clone()
+        };
         Ok(Self {
             base,
             token,
             project,
             http,
+            public_http,
+            scope,
             retry: RetryPolicy::default(),
         })
     }
@@ -190,6 +244,56 @@ impl Client {
         Ok(self)
     }
 
+    pub(crate) fn set_csrf(&self, token: &str) -> Result<(), Error> {
+        let CredentialScope::Human(csrf) = &self.scope else {
+            return Err(Error::Config("human session required"));
+        };
+        if token.is_empty() || token.bytes().any(|b| !b.is_ascii_graphic()) {
+            return Err(Error::Protocol("invalid CSRF token"));
+        }
+        let mut token = header::HeaderValue::from_str(token)
+            .map_err(|_| Error::Protocol("invalid CSRF token"))?;
+        token.set_sensitive(true);
+        *csrf
+            .lock()
+            .map_err(|_| Error::Protocol("session state unavailable"))? = Some(token);
+        Ok(())
+    }
+
+    pub(crate) fn clear_csrf(&self) -> Result<(), Error> {
+        let CredentialScope::Human(csrf) = &self.scope else {
+            return Err(Error::Config("human session required"));
+        };
+        *csrf
+            .lock()
+            .map_err(|_| Error::Protocol("session state unavailable"))? = None;
+        Ok(())
+    }
+
+    fn ensure_scope(&self, op: Operation) -> Result<(), Error> {
+        let spec = op.spec();
+        let allowed = match &self.scope {
+            CredentialScope::Project => {
+                spec.project_inventory && (spec.project_auth || spec.public)
+            }
+            CredentialScope::Human(_) => {
+                (spec.human || spec.guest)
+                    && !matches!(
+                        op,
+                        Operation::CreateImageGeneration | Operation::UploadImage
+                    )
+            }
+            CredentialScope::Public => spec.public,
+            CredentialScope::Internal => spec.internal,
+            CredentialScope::Billing(_) => spec.billing,
+        };
+        if allowed {
+            Ok(())
+        } else {
+            Err(Error::Unsupported(spec.id))
+        }
+    }
+
     async fn dispatch(
         &self,
         op: Operation,
@@ -197,11 +301,10 @@ impl Client {
         payload: Payload,
     ) -> Result<Response, Error> {
         let spec = op.spec();
-        if matches!(spec.id, "createApiKey" | "listApiKeys" | "deleteApiKey") {
-            return Err(Error::Unsupported(spec.id));
-        }
+        self.ensure_scope(op)?;
+        let scoped = !matches!(self.scope, CredentialScope::Project);
         let mut url = self.base.clone();
-        if matches!(op, Operation::GetJwks | Operation::GetWikiWebhookJwks) {
+        if spec.billing || matches!(op, Operation::GetJwks | Operation::GetWikiWebhookJwks) {
             url.set_path("/");
         }
         {
@@ -226,18 +329,89 @@ impl Client {
             || matches!(&payload, Payload::Json(data) if op == Operation::SendChatMessage
                 && data.get("anonymize") == Some(&Value::Bool(true)));
         let mut headers = header::HeaderMap::new();
-        if spec.authenticated {
+        if matches!(self.scope, CredentialScope::Project) && spec.authenticated || spec.internal {
             headers.insert(
                 header::AUTHORIZATION,
                 self.token
                     .clone()
-                    .ok_or(Error::Config("API key required"))?,
+                    .ok_or(Error::Config("credential required"))?,
             );
             if let Some(project) = &self.project {
                 headers.insert(
                     header::HeaderName::from_static("x-envai-project-id"),
                     project.clone(),
                 );
+            }
+        }
+        if let CredentialScope::Human(csrf) = &self.scope {
+            if (spec.human || spec.guest) && !matches!(spec.method, "GET" | "HEAD" | "OPTIONS") {
+                let mut state = csrf
+                    .lock()
+                    .map_err(|_| Error::Protocol("session state unavailable"))?;
+                let token = state
+                    .clone()
+                    .ok_or(Error::Config("fetch CSRF token before a human mutation"))?;
+                headers.insert(header::HeaderName::from_static("x-csrf-token"), token);
+                if matches!(
+                    op,
+                    Operation::Login
+                        | Operation::RegisterUser
+                        | Operation::RegisterFromInvitation
+                        | Operation::Logout
+                        | Operation::ResetPassword
+                ) {
+                    // Auth state can rotate even when the response is lost.
+                    *state = None;
+                }
+            }
+        }
+        let billing_body = if let CredentialScope::Billing(secret) = &self.scope {
+            let Payload::Json(data) = &payload else {
+                return Err(Error::Body(spec.id));
+            };
+            if !params.query.is_empty() || url.query().is_some() {
+                return Err(Error::Parameter("billing query".into()));
+            }
+            crate::contract::validate_scoped_schema(op, None, data)?;
+            let bytes = serde_json::to_vec(data)?;
+            if bytes.len() > 131072 {
+                return Err(Error::ResponseTooLarge);
+            }
+            crate::scoped::billing_headers(secret, spec.method, url.path(), &bytes, &mut headers)?;
+            Some(bytes)
+        } else {
+            None
+        };
+        if scoped {
+            // Scoped credentials and signatures can only originate in their own transport.
+            let mut seen = std::collections::BTreeSet::new();
+            for name in params.headers.keys() {
+                let key = name.to_ascii_lowercase();
+                if !seen.insert(key.clone())
+                    || matches!(key.as_str(), "authorization" | "cookie" | "x-csrf-token")
+                    || key.starts_with("x-envai-billing-")
+                    || !spec
+                        .parameters
+                        .iter()
+                        .any(|p| p.location == "header" && p.name.eq_ignore_ascii_case(name))
+                        && !(key == "x-envai-contract-version"
+                            && spec.path.contains("/completions")
+                            && params.headers.get(name).is_some_and(|v| v == "3"))
+                {
+                    return Err(Error::Parameter(name.clone()));
+                }
+            }
+            if params.query.keys().any(|name| {
+                !spec
+                    .parameters
+                    .iter()
+                    .any(|p| p.location == "query" && p.name == name)
+            }) || params
+                .path
+                .keys()
+                .any(|name| !spec.path.contains(&format!("{{{name}}}")))
+            {
+                return Err(Error::Parameter("unknown scoped operation selector".into()));
             }
         }
         for param in spec.parameters {
@@ -321,14 +495,30 @@ impl Client {
         );
         let method = Method::from_bytes(spec.method.as_bytes())
             .map_err(|_| Error::Config("invalid operation method"))?;
-        let mut request = self.http.request(method, url).headers(headers);
+        let http = if matches!(self.scope, CredentialScope::Human(_)) && spec.public {
+            &self.public_http
+        } else {
+            &self.http
+        };
+        let mut request = http.request(method, url).headers(headers);
         if spec.kind != "sse" {
             request = request.timeout(Duration::from_secs(60));
         }
         request = match (spec.body, payload) {
             ("", Payload::None) => request,
-            ("json", Payload::Json(data)) => request.json(&data),
+            ("json", Payload::Json(_)) if spec.billing => request
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(billing_body.ok_or(Error::Body(spec.id))?),
+            ("json", Payload::Json(data)) if !(scoped && spec.raw_callback) => {
+                if !spec.project_inventory || scoped && spec.human && !spec.project_auth {
+                    crate::contract::validate_scoped_schema(op, None, &data)?;
+                }
+                request.json(&data)
+            }
             ("multipart", Payload::Multipart(form)) => request.multipart(form),
+            (_, Payload::Raw(bytes, content_type)) if scoped && spec.raw_callback => request
+                .header(header::CONTENT_TYPE, content_type)
+                .body(bytes),
             _ => return Err(Error::Body(spec.id)),
         };
         let eligible = self.retry.retries > 0 && spec.method == "GET" && spec.kind == "json";
@@ -353,6 +543,23 @@ impl Client {
             request.send().await?
         };
         if response.status().is_success() {
+            if scoped && !spec.statuses.contains(&response.status().as_u16()) {
+                return Err(Error::Protocol("unexpected scoped success status"));
+            }
+            if scoped
+                && spec.kind == "json"
+                && !response
+                    .headers()
+                    .get(header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|v| {
+                        v.split(';')
+                            .next()
+                            .is_some_and(|m| m.trim().eq_ignore_ascii_case("application/json"))
+                    })
+            {
+                return Err(Error::Protocol("unexpected scoped JSON media type"));
+            }
             if legacy {
                 let versions: Vec<_> = response
                     .headers()
@@ -478,6 +685,7 @@ impl Client {
         mut params: Params,
         payload: Payload,
     ) -> Result<T, Error> {
+        self.ensure_scope(op)?;
         if op.spec().kind != "json" {
             return Err(Error::Body(op.spec().id));
         }
@@ -663,6 +871,12 @@ impl Client {
             crate::privacy::check_recovery(&value, &chat, turn.as_deref())
                 .map_err(Error::Privacy)?;
         }
+        let spec = op.spec();
+        if !spec.project_inventory
+            || !matches!(self.scope, CredentialScope::Project) && spec.human && !spec.project_auth
+        {
+            crate::contract::validate_scoped_schema(op, Some(status), &value)?;
+        }
         let value = if op.spec().unwrap {
             match value {
                 Value::Object(mut object) => object
@@ -707,6 +921,7 @@ impl Client {
     }
 
     pub async fn events(&self, op: Operation, params: Params) -> Result<EventStream, Error> {
+        self.ensure_scope(op)?;
         if op.spec().kind != "sse" {
             return Err(Error::Body(op.spec().id));
         }

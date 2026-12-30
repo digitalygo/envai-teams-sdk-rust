@@ -23,6 +23,7 @@ jobs:
       - run: python3 scripts/check_contracts.py
       - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
       - run: RUSTUP_TOOLCHAIN=stable python3 scripts/generate.py --check
+      - run: RUSTUP_TOOLCHAIN=stable PYTHONDONTWRITEBYTECODE=1 python3 scripts/scoped_fixtures.py --check
       - run: cargo +stable fmt --all -- --check
       - run: cargo +stable clippy --locked --all-targets --all-features -- -D warnings
       - run: cargo +stable test --locked --all-features

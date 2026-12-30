@@ -2,7 +2,7 @@
 
 Asynchronous Rust client for the published Envai Teams project API. This branch is a pre-release and the SDK is not on crates.io.
 
-The public contract comes from the same SDK release family as Go and TypeScript v1.0.0-alpha.8, Python v1.0.0-alpha.9, and PHP v1.10.0. The SDK exposes the 93-operation catalog, including the three session-only API-key operations that project clients intentionally reject locally.
+The public contract comes from the same SDK release family as Go and TypeScript v1.0.0-alpha.8, Python v1.0.0-alpha.9, and PHP v1.10.0. The SDK exposes the full 150-operation catalog in the pinned server OpenAPI. The historical 93-operation project inventory remains available separately; the project client intentionally rejects human-only operations, callbacks requiring separate credentials, and internal service operations locally.
 
 ## Included
 
@@ -41,10 +41,25 @@ async fn send(base: &str, api_key: &str, chat_id: &str) -> Result<String, envai_
 
 Check the published operation manifest in `contracts/operations.json` for path, query and header names. Use `Client::stream_chat_events` for live chat output; valid unknown event types retain their payload, and a `task.event` retains its outer task identity. A timeout does not imply a failed or safe-to-repeat server mutation.
 
+## Scoped credentials
+
+Use separate clients for separate trust boundaries:
+
+- **Client**: existing project API key; 90 callable operations from the 93-operation historical inventory. Three API-key administration methods remain locally unsupported in this mode.
+- **HumanSessionClient**: private cookie jar and CSRF token obtained with get_auth_csrf. Call login with the typed LoginRequest, then fetch a fresh CSRF token after login/session rotation before another mutation. Never supplies a bearer. The 100 human/guest methods include two local unsupported paid image mutation stubs (create_image_generation and upload_image), which require a project key on the server.
+- **PublicCallbackClient**: no bearer or cookies. Provider, Stripe and ElevenLabs callbacks take exact raw bytes and the caller's signature headers; the SDK does not fabricate provider proofs.
+- **InternalServiceClient**: dedicated internal service bearer (not a project key), two private service operations and caller-provided typed provenance.
+- **BillingServiceClient**: dedicated deployment HMAC secret, four internal billing operations. Signs the exact root /internal/v1/billing/... wire path and raw JSON bytes, with a fresh timestamp and random nonce. The signing secret is never transmitted.
+
+All scopes reject credential/header substitution. HTTP is permitted on loopback; internal and billing clients provide an explicit new_trusted_private_http opt-in for trusted private service networks only. They never use environment proxies or follow redirects. Mutating requests are not retried. Operation::ALL enumerates exactly 150 distinct IDs; Operation::PROJECT_INVENTORY preserves the old 93 IDs. These methods do not grant any additional backend permission; the actual server remains authoritative.
+
+Optional nullable request fields retain the existing Option<T> DTO ABI: None means omission, Some(value) means a supplied value. The seven newly exposed operations with such fields (create/update project, create company billing top-up, update auto-recharge, reserve/settle/release billing) also provide typed *_with_nulls methods. Pass the operation-specific NullField enum to explicitly send null; conflicting nonnull values and duplicate fields are rejected locally. These exact bytes are validated and, for billing, signed. Eleven legacy project operations still use the existing optional-null DTO behavior and need a separate additive compatibility update. Required nullable model defaults preserve explicit null.
+
 ## Validate a checkout
 
 ```sh
 python3 scripts/generate.py --check
+PYTHONDONTWRITEBYTECODE=1 python3 scripts/scoped_fixtures.py --check
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked --all-features

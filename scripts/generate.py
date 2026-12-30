@@ -12,6 +12,64 @@ EVENT_DEFS = json.loads((ROOT / "contracts/events.json").read_text())["$defs"]
 KEYWORDS = set("as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while abstract become box do final macro override priv try typeof unsized virtual yield union".split())
 
 
+GUEST = {"getAuthCsrf", "registerUser", "registerFromInvitation", "login", "forgotPassword", "resetPassword", "resolveInvitation", "verifyEmail"}
+RAW_CALLBACKS = {"handleProviderWebhook", "receiveStripeBillingWebhook", "receiveElevenLabsCallback"}
+
+
+def resolve_parameter(parameter):
+    if "$ref" in parameter:
+        prefix = "#/components/parameters/"
+        assert parameter["$ref"].startswith(prefix)
+        return API["components"]["parameters"][parameter["$ref"].removeprefix(prefix)]
+    return parameter
+
+
+def full_operations():
+    # Keep the checksum-pinned operations file as historical project inventory.
+    # The same pinned OpenAPI already describes the complete server surface.
+    project = {op["id"]: op for op in OPERATIONS}
+    result = []
+    for path, path_item in API["paths"].items():
+        for method, doc in path_item.items():
+            if not isinstance(doc, dict) or "operationId" not in doc:
+                continue
+            ident = doc["operationId"]
+            security = doc.get("security", API.get("security", []))
+            schemes = {scheme for alternative in security for scheme in alternative}
+            assert all(len(alternative) == 1 for alternative in security)
+            assert schemes <= {"bearerAuth", "session", "internalServiceBearer", "billingServiceSignature"}
+            success = [(int(status), response) for status, response in doc["responses"].items() if status.startswith("2")]
+            assert success or ident in project
+            contents = doc.get("requestBody", {}).get("content", {})
+            if ident in project:
+                original = project[ident]
+                assert original["method"] == method.upper() and original["path"] == path
+                op = dict(original)
+            else:
+                params = {}
+                for parameter in path_item.get("parameters", []) + doc.get("parameters", []):
+                    resolved = resolve_parameter(parameter)
+                    params[(resolved["in"], resolved["name"])] = {
+                        "name": resolved["name"], "in": resolved["in"], "required": bool(resolved.get("required")),
+                        "repeated": resolved.get("schema", {}).get("type") == "array",
+                    }
+                body = "json" if "application/json" in contents else "raw" if "application/octet-stream" in contents else ""
+                assert not contents or body
+                kind = "json" if any("application/json" in response.get("content", {}) for _, response in success) else "empty"
+                op = dict(id=ident, method=method.upper(), path=path, authenticated=bool(security), kind=kind, body=body,
+                          unwrap=False, parameters=list(params.values()))
+            op.update(project_inventory=ident in project, project_auth="bearerAuth" in schemes, human="session" in schemes,
+                      guest=ident in GUEST, public=not security and ident not in GUEST,
+                      internal="internalServiceBearer" in schemes, billing="billingServiceSignature" in schemes,
+                      statuses=[status for status, _ in success], raw_callback=ident in RAW_CALLBACKS)
+            result.append(op)
+    assert len(result) == 150 and len({op["id"] for op in result}) == 150
+    by_id = {op["id"]: op for op in result}
+    return [by_id[op["id"]] for op in OPERATIONS] + [op for op in result if not op["project_inventory"]]
+
+
+FULL_OPERATIONS = full_operations()
+
 def ident(name):
     value = re.sub(r"[^a-zA-Z0-9_]", "_", name)
     if value[0].isdigit():
@@ -134,6 +192,15 @@ pub(crate) struct Spec {
     pub(crate) method: &'static str,
     pub(crate) path: &'static str,
     pub(crate) authenticated: bool,
+    pub(crate) project_inventory: bool,
+    pub(crate) project_auth: bool,
+    pub(crate) human: bool,
+    pub(crate) guest: bool,
+    pub(crate) public: bool,
+    pub(crate) internal: bool,
+    pub(crate) billing: bool,
+    pub(crate) statuses: &'static [u16],
+    pub(crate) raw_callback: bool,
     pub(crate) kind: &'static str,
     pub(crate) body: &'static str,
     pub(crate) unwrap: bool,
@@ -142,18 +209,20 @@ pub(crate) struct Spec {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum Operation {"""]
-    lines += [f"    {enum_name(o['id'])}," for o in OPERATIONS]
+    lines += [f"    {enum_name(o['id'])}," for o in FULL_OPERATIONS]
     lines += ["}", "impl Operation {", "    pub const ALL: &'static [Self] = &["]
+    lines += [f"        Self::{enum_name(o['id'])}," for o in FULL_OPERATIONS]
+    lines += ["    ];", "    pub const PROJECT_INVENTORY: &'static [Self] = &["]
     lines += [f"        Self::{enum_name(o['id'])}," for o in OPERATIONS]
     lines += ["    ];", "    pub fn id(self) -> &'static str { self.spec().id }",
               "    pub(crate) fn spec(self) -> &'static Spec {", "        match self {"]
-    for op in OPERATIONS:
+    for op in FULL_OPERATIONS:
         params = ", ".join(
             f"Parameter {{ name: {quote(p['name'])}, location: {quote(p['in'])}, required: {true(p['required'])}, repeated: {true(p['repeated'])} }}"
             for p in op["parameters"]
         )
         lines.append(
-            f"            Self::{enum_name(op['id'])} => &Spec {{ id: {quote(op['id'])}, method: {quote(op['method'])}, path: {quote(op['path'])}, authenticated: {true(op['authenticated'])}, kind: {quote(op['kind'])}, body: {quote(op['body'])}, unwrap: {true(op['unwrap'])}, parameters: &[{params}] }},"
+            f"            Self::{enum_name(op['id'])} => &Spec {{ id: {quote(op['id'])}, method: {quote(op['method'])}, path: {quote(op['path'])}, authenticated: {true(op['authenticated'])}, project_inventory: {true(op['project_inventory'])}, project_auth: {true(op['project_auth'])}, human: {true(op['human'])}, guest: {true(op['guest'])}, public: {true(op['public'])}, internal: {true(op['internal'])}, billing: {true(op['billing'])}, statuses: &[{', '.join(map(str, op['statuses']))}], raw_callback: {true(op['raw_callback'])}, kind: {quote(op['kind'])}, body: {quote(op['body'])}, unwrap: {true(op['unwrap'])}, parameters: &[{params}] }},"
         )
     lines += ["        }", "    }", "}"]
     return "\n".join(lines)
@@ -217,6 +286,103 @@ def generated_methods():
     return "\n".join(lines)
 
 
+def new_nullable_fields():
+    result = {}
+    for op in FULL_OPERATIONS:
+        if op["project_inventory"] or op["body"] != "json":
+            continue
+        doc = API["paths"][op["path"]][op["method"].lower()]
+        ref = request_schema(doc).get("$ref")
+        if not ref:
+            continue
+        schema = SCHEMAS[ref.split("/")[-1]]
+        fields = [name for name, field in schema.get("properties", {}).items()
+                  if name not in schema.get("required", [])
+                  and (field.get("nullable") or isinstance(field.get("type"), list) and "null" in field["type"])]
+        if fields:
+            result[op["id"]] = fields
+    assert len(result) == 7
+    return result
+
+
+NEW_NULLABLE_FIELDS = new_nullable_fields()
+
+
+def null_variant(wire):
+    return "".join(part.capitalize() for part in wire.split("_"))
+
+
+def generated_scoped_methods():
+    lines = ["use crate::{BillingServiceClient, Error, HumanSessionClient, InternalServiceClient, Operation, Params, Payload, PublicCallbackClient};"]
+    for op_id, fields in NEW_NULLABLE_FIELDS.items():
+        name = enum_name(op_id) + "NullField"
+        lines += ["#[derive(Clone, Copy, Debug, Eq, PartialEq)]", f"pub enum {name} {{"]
+        lines += [f"    {null_variant(field)}," for field in fields]
+        lines += ["}", f"impl {name} {{", "    fn wire_name(self) -> &'static str {", "        match self {"]
+        lines += [f"            Self::{null_variant(field)} => {quote(field)}," for field in fields]
+        lines += ["        }", "    }", "}"]
+    for client, predicate in [("HumanSessionClient", lambda op: op["human"] or op["guest"]),
+                              ("PublicCallbackClient", lambda op: op["public"]),
+                              ("InternalServiceClient", lambda op: op["internal"]),
+                              ("BillingServiceClient", lambda op: op["billing"])]:
+        lines.append(f"impl {client} {{")
+        for op in FULL_OPERATIONS:
+            if not predicate(op) or op["id"] == "getAuthCsrf":
+                continue
+            doc = API["paths"][op["path"]][op["method"].lower()]
+            name = snake(op["id"])
+            variant = "Operation::" + enum_name(op["id"])
+            params = "params: Params"
+            body = "Payload::None"
+            if op["raw_callback"]:
+                params += ", raw_body: Vec<u8>"
+                media = "application/octet-stream" if op["id"] == "receiveElevenLabsCallback" else "application/json"
+                body = f"Payload::Raw(raw_body, {quote(media)})"
+            elif op["body"] == "json":
+                params += f", body: {rust_type(request_schema(doc))}"
+                body = "Payload::json(body)?"
+            elif op["body"] == "multipart":
+                params += ", form: reqwest::multipart::Form"
+                body = "Payload::Multipart(form)"
+            if op["kind"] == "json":
+                output = rust_type(response_schema(doc, op["unwrap"]))
+                if op["id"] == "getImageGeneration":
+                    output = "crate::models::ImageGenerationStatusRecord"
+                call = f"self.inner.json({variant}, params, {body}).await"
+            elif op["kind"] == "empty":
+                output = "()"
+                call = f"self.inner.empty({variant}, params, {body}).await"
+            elif op["kind"] == "binary":
+                output = "reqwest::Response"
+                call = f"self.inner.download({variant}, params, {body}).await"
+            elif op["kind"] == "sse":
+                output = "EventStream"
+                call = f"self.inner.events({variant}, params).await"
+            else:
+                raise ValueError(f"Unsupported scoped operation kind: {op['id']}")
+            if client == "HumanSessionClient" and op["id"] in {"createImageGeneration", "uploadImage"}:
+                # The deployed paid-boundary middleware requires a project API key.
+                # Preserve the typed method but never create a human request.
+                params = params.replace("params: Params", "_params: Params").replace(", body:", ", _body:").replace(", form:", ", _form:")
+                lines += [f"    pub async fn {name}(&self, {params}) -> Result<{output}, Error> {{",
+                          f"        Err(Error::Unsupported({quote(op['id'])}))", "    }"]
+                continue
+            lines.append(f"    pub async fn {name}(&self, {params}) -> Result<{output}, Error> {{")
+            if client == "HumanSessionClient" and op["method"] not in {"GET", "HEAD", "OPTIONS"}:
+                lines.append("        let _guard = self.lifecycle.lock().await;")
+            lines += [f"        {call}", "    }"]
+            if op["id"] in NEW_NULLABLE_FIELDS:
+                field_type = enum_name(op["id"]) + "NullField"
+                lines += [f"    /// Explicit nulls for optional nullable fields; ordinary None means omission.",
+                          f"    pub async fn {name}_with_nulls(&self, {params}, nulls: &[{field_type}]) -> Result<{output}, Error> {{"]
+                if client == "HumanSessionClient":
+                    lines.append("        let _guard = self.lifecycle.lock().await;")
+                lines += ["        let payload = crate::scoped::explicit_null_payload(body, nulls.iter().map(|field| field.wire_name()))?;",
+                          f"        self.inner.json({variant}, params, payload).await", "    }"]
+        lines.append("}")
+    return "\n".join(lines)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true")
@@ -226,6 +392,7 @@ def main():
         "event_models.rs": generated_event_models(),
         "operations.rs": generated_operations(),
         "methods.rs": generated_methods(),
+        "scoped_methods.rs": generated_scoped_methods(),
     }.items():
         target = ROOT / "src" / name
         formatted = subprocess.run(

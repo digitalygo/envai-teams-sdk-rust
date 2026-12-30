@@ -50,7 +50,10 @@ fn public_operation_ids_are_exhaustive() {
         .iter()
         .map(|op| op["id"].as_str().unwrap())
         .collect::<Vec<_>>();
-    let actual = Operation::ALL.iter().map(|op| op.id()).collect::<Vec<_>>();
+    let actual = Operation::PROJECT_INVENTORY
+        .iter()
+        .map(|op| op.id())
+        .collect::<Vec<_>>();
     assert_eq!(expected.len(), 93);
     assert_eq!(actual, expected);
 }

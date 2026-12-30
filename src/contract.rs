@@ -96,3 +96,63 @@ pub(crate) fn native_extension(params: &crate::Params) -> bool {
         name.eq_ignore_ascii_case("x-envai-extensions") && value == "native-tasks-v1"
     })
 }
+
+/// Validate newly exposed operation payloads against the exact pinned schema,
+/// including inline response objects. Existing project compatibility behavior
+/// is intentionally not replaced by a global stricter decoder.
+pub(crate) fn validate_scoped_schema(
+    op: Operation,
+    status: Option<u16>,
+    value: &Value,
+) -> Result<(), Error> {
+    type ScopedValidators = HashMap<(String, Option<u16>), Arc<jsonschema::Validator>>;
+    static VALIDATORS: OnceLock<Mutex<ScopedValidators>> = OnceLock::new();
+    let key = (op.id().to_owned(), status);
+    let validator = {
+        let mut cache = VALIDATORS
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .map_err(|_| Error::Protocol("contract validator unavailable"))?;
+        if let Some(validator) = cache.get(&key) {
+            validator.clone()
+        } else {
+            let openapi: Value = serde_json::from_str(include_str!("../contracts/openapi.json"))?;
+            let spec = op.spec();
+            let document = &openapi["paths"][spec.path][spec.method.to_ascii_lowercase()];
+            let schema = match status {
+                None => &document["requestBody"]["content"]["application/json"]["schema"],
+                Some(status) => {
+                    &document["responses"][status.to_string()]["content"]["application/json"]
+                        ["schema"]
+                }
+            };
+            if !schema.is_object() {
+                return Err(Error::Protocol("scoped contract schema unavailable"));
+            }
+            let mut root = schema.clone();
+            let object = root
+                .as_object_mut()
+                .ok_or(Error::Protocol("scoped contract schema unavailable"))?;
+            object.insert(
+                "$schema".into(),
+                Value::String("https://json-schema.org/draft/2020-12/schema".into()),
+            );
+            object.insert("components".into(), openapi["components"].clone());
+            let compiled = Arc::new(
+                jsonschema::options()
+                    .should_validate_formats(true)
+                    .build(&root)
+                    .map_err(|_| Error::Protocol("scoped contract schema unavailable"))?,
+            );
+            cache.insert(key, compiled.clone());
+            compiled
+        }
+    };
+    if validator.is_valid(value) {
+        Ok(())
+    } else {
+        Err(Error::Protocol(
+            "payload does not match the published scoped contract",
+        ))
+    }
+}

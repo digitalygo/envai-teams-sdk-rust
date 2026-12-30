@@ -12,6 +12,8 @@ pub mod models;
 mod operations;
 pub mod pagination;
 mod privacy;
+mod scoped;
+mod scoped_methods;
 pub mod signatures;
 mod sse;
 pub mod tooling;
@@ -22,6 +24,14 @@ pub mod wire;
 
 pub use operations::Operation;
 pub use reqwest::multipart;
+pub use scoped::{
+    BillingServiceClient, HumanSessionClient, InternalServiceClient, PublicCallbackClient,
+};
+pub use scoped_methods::{
+    CreateCompanyBillingTopupNullField, CreateProjectNullField, ReleaseBillingNullField,
+    ReserveBillingNullField, SettleBillingNullField, UpdateCompanyAutoRechargeNullField,
+    UpdateProjectNullField,
+};
 pub use transport::{Client, Error, Event, EventStream, Params, Payload, RetryPolicy};
 
 pub const CONTRACT_PROVENANCE: &str = include_str!("../contracts/provenance.json");
