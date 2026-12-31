@@ -85,6 +85,8 @@ for op in FULL_OPERATIONS:
         elif p["in"]=="header":headers[p["name"]]=str(value)
     req=doc.get("requestBody",{}).get("content",{}).get("application/json",{}).get("schema")
     body=sample(req) if req else None
+    if op["id"] == "internalChatAttachmentResolve":
+        body.update(protected_context_digest="a"*64, tool_pii_digest="b"*64)
     if op["id"]=="getAuthCsrf":pass
     if op["id"]=="receiveStripeBillingWebhook":headers["Stripe-Signature"]="fixture-signature"
     if op["id"]=="receiveElevenLabsCallback":headers["ElevenLabs-Signature"]="fixture-signature"

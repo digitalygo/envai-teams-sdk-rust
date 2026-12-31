@@ -7,6 +7,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 OPERATIONS = json.loads((ROOT / "contracts/operations.json").read_text())
 API = json.loads((ROOT / "contracts/openapi.json").read_text())
+OVERLAY = json.loads((ROOT / "contracts/pii-overlay.json").read_text())
+API["components"]["schemas"].update(OVERLAY["schemas"])
+API["paths"].update(OVERLAY["paths"])
 SCHEMAS = API["components"]["schemas"]
 EVENT_DEFS = json.loads((ROOT / "contracts/events.json").read_text())["$defs"]
 KEYWORDS = set("as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while abstract become box do final macro override priv try typeof unsized virtual yield union".split())
@@ -63,7 +66,7 @@ def full_operations():
                       internal="internalServiceBearer" in schemes, billing="billingServiceSignature" in schemes,
                       statuses=[status for status, _ in success], raw_callback=ident in RAW_CALLBACKS)
             result.append(op)
-    assert len(result) == 150 and len({op["id"] for op in result}) == 150
+    assert len(result) == 151 and len({op["id"] for op in result}) == 151
     by_id = {op["id"]: op for op in result}
     return [by_id[op["id"]] for op in OPERATIONS] + [op for op in result if not op["project_inventory"]]
 
@@ -107,6 +110,8 @@ def rust_type(schema=None, indirection=False, module="models"):
     kind = schema.get("type")
     if isinstance(kind, list):
         kind = next((v for v in kind if v != "null"), None)
+    if kind == "object" and isinstance(schema.get("additionalProperties"), dict) and "$ref" in schema["additionalProperties"]:
+        return f"std::collections::BTreeMap<String, {rust_type(schema['additionalProperties'], module=module)}>"
     if kind == "array":
         return f"Vec<{rust_type(schema.get('items'), module=module)}>"
     return {"integer": "i64", "number": "f64", "boolean": "bool", "string": "String"}.get(
@@ -123,14 +128,25 @@ def event_name(name):
 def generated_models(schemas=SCHEMAS, module="models"):
 
     parts = ['#![allow(non_camel_case_types, non_snake_case)]\nuse serde::{Deserialize, Serialize};']
+    if module == "models":
+        parts.append('fn deserialize_nonnull_optional<\'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>\nwhere D: serde::Deserializer<\'de>, T: Deserialize<\'de> {\n    Option::<T>::deserialize(deserializer)?.map(Some).ok_or_else(|| serde::de::Error::custom("explicit null is not permitted"))\n}\n')
+
     for name, schema in schemas.items():
         name = event_name(name) if module == "event_models" else ident(name)
         properties = schema.get("properties")
-        if properties is None or "allOf" in schema or "oneOf" in schema:
+        if name == "ProtectedContextMessage":
+            parts.append('#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]\n#[serde(deny_unknown_fields)]\npub struct ProtectedContextToolCall {\n    pub id: String,\n    pub name: String,\n    pub arguments: String,\n}\n')
+        if name == "ToolPIIFieldMode":
+            parts.append('#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]\n#[serde(rename_all = "lowercase")]\npub enum ToolPIIFieldMode { None, Optional, Required }')
+            continue
+        if properties is None or ("allOf" in schema and name != "ChatMessageRequest") or "oneOf" in schema:
             parts.append(f"pub type {name} = {rust_type(schema, module=module)};")
             continue
         lines = ["#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]"]
-        if schema.get("additionalProperties") is False and name.endswith("Request"):
+        if name in {"ProtectedContextInput", "ProtectedContextResponse"}:
+            lines = ["#[derive(Clone, PartialEq, Serialize, Deserialize)]", "#[serde(deny_unknown_fields)]"]
+
+        if schema.get("additionalProperties") is False and (name.endswith("Request") or name in {"ProtectedContextMessage", "ToolPIIPolicy", "ToolPIISelection"}):
             lines.append("#[serde(deny_unknown_fields)]")
         lines.append(f"pub struct {name} {{")
         used = set()
@@ -143,6 +159,8 @@ def generated_models(schemas=SCHEMAS, module="models"):
             required = wire in schema.get("required", [])
             nullable = field_schema.get("nullable") or isinstance(kind, list) and "null" in kind
             typ = rust_type(field_schema, indirection=True, module=module)
+            if name == "ProtectedContextMessage" and wire == "tool_calls":
+                typ = "Vec<ProtectedContextToolCall>"
             serde = [f"rename = {quote(wire)}"] if field != wire else []
             # The deployed model catalog explicitly emits null for an unconfigured
             # default. Keep the pinned public snapshot intact and apply this narrow
@@ -158,11 +176,22 @@ def generated_models(schemas=SCHEMAS, module="models"):
                 typ = f"Option<{typ}>"
             if not required:
                 serde.extend(["default", 'skip_serializing_if = "Option::is_none"'])
+                if module == "models" and (
+                    (name == "ChatMessageRequest" and wire in {"protected_context", "tool_pii_fields", "resume_after_seq"})
+                    or (name in {"ToolPIIPolicy", "ToolPIISelection"} and wire in {"input", "output"})
+                    or (name in {"ProjectToolCreateRequest", "ProjectToolUpdateRequest"} and wire == "pii")
+                    or (name == "ToolOutputRequest" and wire == "pii_fields")
+                    or name == "ProtectedContextMessage"
+                ):
+                    serde.append('deserialize_with = "deserialize_nonnull_optional"')
+
             if serde:
                 lines.append("    #[serde(" + ", ".join(serde) + ")]")
             lines.append(f"    pub {field}: {typ},")
         lines.append("}")
         parts.append("\n".join(lines))
+        if name in {"ProtectedContextInput", "ProtectedContextResponse"}:
+            parts.append("impl std::fmt::Debug for "+name+" { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(\""+name+"([redacted])\") } }")
     return "\n\n".join(parts)
 
 
@@ -387,6 +416,13 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
+    effective = ROOT / "contracts/openapi-effective.json"
+    document = json.dumps(API, indent=2, ensure_ascii=False) + "\n"
+    if args.check:
+        if effective.read_text() != document:
+            raise SystemExit("effective OpenAPI is stale")
+    else:
+        effective.write_text(document)
     for name, data in {
         "models.rs": generated_models(),
         "event_models.rs": generated_event_models(),

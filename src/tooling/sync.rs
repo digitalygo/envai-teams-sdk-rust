@@ -89,13 +89,14 @@ impl DefinitionRemote for Client {
             self.empty(operation, params, Payload::None).await?;
             return Ok(None);
         }
+        let mut payload = payload.ok_or_else(|| failure("missing mutation payload"))?;
+        if kind == "tool" && action == "update" {
+            payload.remove("name");
+            payload.remove("kind");
+        }
         Ok(Some(
-            self.json(
-                operation,
-                params,
-                Payload::json(payload.ok_or_else(|| failure("missing mutation payload"))?)?,
-            )
-            .await?,
+            self.json(operation, params, Payload::json(payload)?)
+                .await?,
         ))
     }
 }
@@ -332,7 +333,7 @@ impl<R: DefinitionRemote> Definitions<'_, R> {
                 report.results.push(outcome);
                 continue;
             }
-            let intended = intended_payload(op.kind, op.desired.as_ref(), &state)?;
+            let mut intended = intended_payload(op.kind, op.desired.as_ref(), &state)?;
             let previous = state.resources.get(&op.id).cloned();
             let expected = normalize(op.kind, intended.as_ref(), &reverse);
             let differed = normalize(op.kind, op.observed.as_ref(), &reverse) != expected;
@@ -347,6 +348,18 @@ impl<R: DefinitionRemote> Definitions<'_, R> {
             } else {
                 op.action
             };
+            // Declarative omission restores none. HTTP update omission
+            // preserves existing policy, so explicitly clear a removed one.
+            if op.kind == "tool" && action == "update" {
+                if let Some(payload) = intended.as_mut() {
+                    if !payload.contains_key("pii")
+                        && normalize("tool", op.observed.as_ref(), &reverse)
+                            .is_some_and(|p| p.contains_key("pii"))
+                    {
+                        payload.insert("pii".into(), serde_json::json!({}));
+                    }
+                }
+            }
             let target = if action == "create" {
                 intended
                     .as_ref()

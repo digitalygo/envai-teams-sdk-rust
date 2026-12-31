@@ -84,6 +84,7 @@ pub struct ToolInvocation {
 pub struct ToolResult {
     pub output: String,
     pub is_error: bool,
+    pub pii_fields: Option<Vec<String>>,
 }
 
 impl ToolResult {
@@ -91,13 +92,21 @@ impl ToolResult {
         Ok(Self {
             output: serde_json::to_string(&value)?,
             is_error: false,
+            pii_fields: None,
         })
+    }
+
+    /// Opt in to optional output paths for this result only.
+    pub fn with_pii_fields(mut self, paths: Vec<String>) -> Self {
+        self.pii_fields = Some(paths);
+        self
     }
 
     fn failure(code: &'static str) -> Self {
         Self {
             output: json!({"code":code}).to_string(),
             is_error: true,
+            pii_fields: None,
         }
     }
 }
@@ -308,6 +317,7 @@ impl<S: CallStore> ToolRunner<S> {
                     call_id: identity.call_id.clone(),
                     output: result.output,
                     is_error: Some(result.is_error),
+                    pii_fields: result.pii_fields,
                 },
             )
             .await;

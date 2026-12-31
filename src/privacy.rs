@@ -41,12 +41,53 @@ pub(crate) struct Privacy {
 
 pub(crate) fn message(body: &Value) -> Result<Privacy, &'static str> {
     let fields = body.as_object().ok_or("message must be an object")?;
-    reject_aliases(fields, &["anonymize", "dictionary", "attachment_ids"])?;
+    reject_aliases(
+        fields,
+        &[
+            "anonymize",
+            "dictionary",
+            "attachment_ids",
+            "protected_context",
+            "tool_pii_fields",
+            "resume_after_seq",
+        ],
+    )?;
     let protected = match fields.get("anonymize") {
         None => false,
         Some(Value::Bool(value)) => *value,
         _ => return Err("anonymize must be a boolean"),
     };
+    if let Some(value) = fields.get("protected_context") {
+        if !protected || crate::contract::validate_schema("ProtectedContextInput", value).is_err() {
+            return Err("invalid certified protected context");
+        }
+        dictionary(
+            value
+                .get("dictionary")
+                .ok_or("missing certified dictionary")?,
+            true,
+        )?;
+    }
+    if let Some(value) = fields.get("resume_after_seq") {
+        let cursor = value
+            .as_u64()
+            .filter(|n| *n <= 4503599627370495)
+            .ok_or("invalid protected resume cursor")?;
+        if !protected
+            || fields
+                .get("protected_context")
+                .and_then(|ctx| ctx.get("source_seq"))
+                .and_then(Value::as_u64)
+                .is_some_and(|seq| seq > cursor)
+        {
+            return Err("invalid protected resume cursor");
+        }
+    }
+    if fields.contains_key("tool_pii_fields")
+        && crate::contract::validate_schema("ChatMessageRequest", body).is_err()
+    {
+        return Err("invalid tool privacy selections");
+    }
     if let Some(value) = fields.get("dictionary") {
         let dictionary = dictionary(value, true)?;
         if !dictionary.is_empty() && !protected {
@@ -185,6 +226,19 @@ fn valid_id(id: &str, prefix: &str) -> bool {
         && suffix
             .bytes()
             .all(|byte| (b"0123456789abcdefghjkmnpqrstvwxyz").contains(&byte.to_ascii_lowercase()))
+}
+
+impl From<crate::models::ProtectedContextResponse> for crate::models::ProtectedContextInput {
+    fn from(snapshot: crate::models::ProtectedContextResponse) -> Self {
+        Self {
+            turn_id: snapshot.turn_id,
+            source_seq: snapshot.source_seq,
+            messages: snapshot.messages,
+            dictionary_revision: snapshot.dictionary_revision,
+            receipt: snapshot.receipt,
+            dictionary: snapshot.dictionary,
+        }
+    }
 }
 
 #[cfg(test)]

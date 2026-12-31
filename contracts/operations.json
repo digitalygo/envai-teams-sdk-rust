@@ -2113,5 +2113,28 @@
         "repeated": false
       }
     ]
+  },
+  {
+    "id": "recoverProtectedContext",
+    "method": "GET",
+    "path": "/atp/v3/chats/{chat_id}/protected-context",
+    "authenticated": true,
+    "kind": "json",
+    "body": "",
+    "unwrap": false,
+    "parameters": [
+      {
+        "name": "chat_id",
+        "in": "path",
+        "required": true,
+        "repeated": false
+      },
+      {
+        "name": "turn_id",
+        "in": "query",
+        "required": true,
+        "repeated": false
+      }
+    ]
   }
 ]

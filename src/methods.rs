@@ -622,4 +622,11 @@ impl Client {
         self.json(Operation::GetProjectLogs, params, Payload::None)
             .await
     }
+    pub async fn recover_protected_context(
+        &self,
+        params: Params,
+    ) -> Result<crate::models::ProtectedContextResponse, Error> {
+        self.json(Operation::RecoverProtectedContext, params, Payload::None)
+            .await
+    }
 }

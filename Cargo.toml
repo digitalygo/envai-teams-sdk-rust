@@ -1,6 +1,6 @@
 [package]
 name = "envai-teams-sdk"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 edition = "2021"
 license = "MIT"
 description = "Async Rust SDK for the Envai Teams public project API"

@@ -222,6 +222,10 @@ impl DefinitionManifest {
                 }
                 match kind {
                     "tool" => {
+                        if let Some(policy) = p.get("pii") {
+                            crate::contract::validate_schema("ToolPIIPolicy", policy)
+                                .map_err(|_| failure("invalid tool PII policy"))?;
+                        }
                         let schema = p
                             .get("parameters")
                             .ok_or_else(|| failure("missing tool parameter schema"))?;

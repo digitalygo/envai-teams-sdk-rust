@@ -70,6 +70,22 @@ pub(crate) fn normalize(
     ] {
         q.remove(key);
     }
+    if kind == "tool" {
+        if let Some(policy) = q.get_mut("pii").and_then(Value::as_object_mut) {
+            for direction in ["input", "output"] {
+                if policy
+                    .get(direction)
+                    .and_then(Value::as_object)
+                    .is_some_and(serde_json::Map::is_empty)
+                {
+                    policy.remove(direction);
+                }
+            }
+            if policy.is_empty() {
+                q.remove("pii");
+            }
+        }
+    }
     let optional: &[&str] = if kind == "agent" {
         for key in ["tools_enabled", "external_tools_enabled"] {
             if let Some(v) = q.get_mut(key) {

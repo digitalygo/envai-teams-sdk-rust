@@ -200,3 +200,34 @@ fn scoped_file_stores_are_atomic_and_serialize() {
     drop(lease);
     assert_eq!(store.acquire("sample").unwrap().load().unwrap(), state);
 }
+
+#[tokio::test]
+async fn tool_policy_clear_and_empty_defaults_reconcile() {
+    let store = MemoryDefinitionStore::default();
+    let remote = Remote::default();
+    let defs = Definitions {
+        remote: &remote,
+        store: &store,
+        scope: "tool-pii",
+    };
+    let mut m = DefinitionManifest::default();
+    let tool:DefinitionPayload=serde_json::from_value(json!({"name":"echo","kind":"client","description":"fixture","parameters":{"type":"object"},"timeout_seconds":30,"pii":{"output":{"/response":"required"}}})).unwrap();
+    m.tools.insert("echo".into(), tool);
+    defs.sync(&m, DefinitionOptions::default()).await.unwrap();
+    m.tools.get_mut("echo").unwrap().remove("pii");
+    defs.sync(&m, DefinitionOptions::default()).await.unwrap();
+    {
+        let mut resources = remote.by_kind.lock().unwrap();
+        let actual = &mut resources.get_mut("tool").unwrap()[0];
+        assert_eq!(actual["pii"], json!({}));
+        actual.insert("pii".into(), json!({"input":{},"output":{}}));
+    }
+    let before = remote.mutations.lock().unwrap().len();
+    defs.sync(&m, DefinitionOptions::default()).await.unwrap();
+    assert_eq!(remote.mutations.lock().unwrap().len(), before);
+    m.tools
+        .get_mut("echo")
+        .unwrap()
+        .insert("pii".into(), Value::Null);
+    assert!(defs.sync(&m, DefinitionOptions::default()).await.is_err());
+}

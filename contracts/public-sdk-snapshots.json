@@ -21,8 +21,8 @@
     },
     {
       "path": "contracts/operations.json",
-      "source_path": "contract/operations.json",
-      "sha256": "729da0fb3609daebece884211ab45057f99552c2ed42cd6d6214ff17d9674f4f"
+      "source_path": "derived project inventory: historical public SDK pin plus selected protected-context operation",
+      "sha256": "793f054209835db48d5a16d145fdb6e1a061258707706e7d2dcedcc87632f5f5"
     },
     {
       "path": "contracts/smidja-native.json",
@@ -63,6 +63,20 @@
       "path": "tests/fixtures/safety-overrides.json",
       "source_path": "testdata/parity/safety-overrides.json",
       "sha256": "d09a2e9fbef2d869a0dad331e08822b8be8e67fdfd734962e5d738e36226c00e"
+    },
+    {
+      "path": "contracts/pii-overlay.json",
+      "source_path": "local reproducible PII overlay (separate source pin)",
+      "sha256": "a46d868c25750a816b258b6c0cc36a05820d51931b1c1649c31d828d7e37b345"
+    },
+    {
+      "path": "contracts/openapi-effective.json",
+      "source_path": "local reproducible PII overlay (separate source pin)",
+      "sha256": "925452c7c58dba3bb23bf03df915559ac153d2f1b9ac647d33a4ffc0ac74745e"
     }
-  ]
+  ],
+  "pii_overlay_source": {
+    "source_commit": "1f1d2d0fa924d004cc5b439c5f8a3c6f782a1434",
+    "source_sha256": "4c5214057eca84599df624772031ff1deb559d80c3fb9e6c02caba3e5000d077"
+  }
 }

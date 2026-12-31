@@ -112,7 +112,8 @@ include!("fixtures/scoped_calls.rs");
 
 #[test]
 fn full_inventory_matches_pinned_openapi() {
-    let openapi: Value = serde_json::from_str(include_str!("../contracts/openapi.json")).unwrap();
+    let openapi: Value =
+        serde_json::from_str(include_str!("../contracts/openapi-effective.json")).unwrap();
     let expected: BTreeSet<_> = openapi["paths"]
         .as_object()
         .unwrap()
@@ -121,9 +122,9 @@ fn full_inventory_matches_pinned_openapi() {
         .filter_map(|d| d["operationId"].as_str())
         .collect();
     let actual: BTreeSet<_> = Operation::ALL.iter().map(|op| op.id()).collect();
-    assert_eq!(expected.len(), 150);
+    assert_eq!(expected.len(), 151);
     assert_eq!(actual, expected);
-    assert_eq!(Operation::PROJECT_INVENTORY.len(), 93);
+    assert_eq!(Operation::PROJECT_INVENTORY.len(), 94);
 }
 #[tokio::test]
 async fn scoped_typed_methods_match_pinned_wire_and_credential_boundaries() {

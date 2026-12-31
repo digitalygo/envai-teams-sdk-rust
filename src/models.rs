@@ -1,6 +1,16 @@
 #![allow(non_camel_case_types, non_snake_case)]
 use serde::{Deserialize, Serialize};
 
+fn deserialize_nonnull_optional<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer)?
+        .map(Some)
+        .ok_or_else(|| serde::de::Error::custom("explicit null is not permitted"))
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NativeDeliveryRequest {
@@ -1227,6 +1237,25 @@ pub struct ChatMessageRequest {
     pub anonymize: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dictionary: Option<serde_json::Value>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_nonnull_optional"
+    )]
+    pub protected_context: Option<Box<crate::models::ProtectedContextInput>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_nonnull_optional"
+    )]
+    pub tool_pii_fields:
+        Option<std::collections::BTreeMap<String, crate::models::ToolPIISelection>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_nonnull_optional"
+    )]
+    pub resume_after_seq: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1267,6 +1296,12 @@ pub struct TurnAccepted {
 pub struct ToolOutputRequest {
     pub call_id: String,
     pub output: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_nonnull_optional"
+    )]
+    pub pii_fields: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_error: Option<bool>,
 }
@@ -1375,6 +1410,7 @@ pub struct ProjectTool {
     pub kind: String,
     pub description: Option<String>,
     pub parameters: serde_json::Value,
+    pub pii: Box<crate::models::ToolPIIPolicy>,
     pub timeout_seconds: i64,
     pub created_at: String,
     pub updated_at: String,
@@ -1399,6 +1435,12 @@ pub struct ProjectToolCreateRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub parameters: serde_json::Value,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_nonnull_optional"
+    )]
+    pub pii: Option<Box<crate::models::ToolPIIPolicy>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_seconds: Option<i64>,
 }
@@ -1410,6 +1452,12 @@ pub struct ProjectToolUpdateRequest {
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parameters: Option<serde_json::Value>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_nonnull_optional"
+    )]
+    pub pii: Option<Box<crate::models::ToolPIIPolicy>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_seconds: Option<i64>,
 }
@@ -2286,4 +2334,121 @@ pub struct ProjectActivityAnalytics {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProjectActivityAnalyticsResource {
     pub data: Box<crate::models::ProjectActivityAnalytics>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProtectedContextToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProtectedContextMessage {
+    pub role: String,
+    pub content: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_nonnull_optional"
+    )]
+    pub compact: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_nonnull_optional"
+    )]
+    pub attachment: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_nonnull_optional"
+    )]
+    pub tool_calls: Option<Vec<ProtectedContextToolCall>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_nonnull_optional"
+    )]
+    pub tool_call_id: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProtectedContextInput {
+    pub turn_id: String,
+    pub source_seq: i64,
+    pub messages: Vec<crate::models::ProtectedContextMessage>,
+    pub dictionary_revision: i64,
+    pub receipt: String,
+    pub dictionary: Box<crate::models::PIIDictionary>,
+}
+
+impl std::fmt::Debug for ProtectedContextInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ProtectedContextInput([redacted])")
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProtectedContextResponse {
+    pub turn_id: String,
+    pub source_seq: i64,
+    pub messages: Vec<crate::models::ProtectedContextMessage>,
+    pub dictionary_revision: i64,
+    pub receipt: String,
+    pub dictionary: Box<crate::models::PIIDictionary>,
+}
+
+impl std::fmt::Debug for ProtectedContextResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ProtectedContextResponse([redacted])")
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolPIIFieldMode {
+    None,
+    Optional,
+    Required,
+}
+
+pub type ToolPIIFieldMap = std::collections::BTreeMap<String, crate::models::ToolPIIFieldMode>;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolPIIPolicy {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_nonnull_optional"
+    )]
+    pub input: Option<Box<crate::models::ToolPIIFieldMap>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_nonnull_optional"
+    )]
+    pub output: Option<Box<crate::models::ToolPIIFieldMap>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolPIISelection {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_nonnull_optional"
+    )]
+    pub input: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_nonnull_optional"
+    )]
+    pub output: Option<Vec<String>>,
 }

@@ -325,8 +325,10 @@ impl Client {
                 }
             }
         }
-        let sensitive = op == Operation::RecoverChatDictionary
-            || matches!(&payload, Payload::Json(data) if op == Operation::SendChatMessage
+        let sensitive = matches!(
+            op,
+            Operation::RecoverChatDictionary | Operation::RecoverProtectedContext
+        ) || matches!(&payload, Payload::Json(data) if op == Operation::SendChatMessage
                 && data.get("anonymize") == Some(&Value::Bool(true)));
         let mut headers = header::HeaderMap::new();
         if matches!(self.scope, CredentialScope::Project) && spec.authenticated || spec.internal {
@@ -574,13 +576,73 @@ impl Client {
         }
         let status = response.status().as_u16();
         if sensitive {
+            // Only the canonical, bounded code of a protected-context response
+            // may affect recovery. Neither arbitrary strings nor response
+            // details/headers are returned or attached to the error.
+            let mut code = if status == 404 {
+                "not_found"
+            } else {
+                "http_error"
+            };
+            if matches!(
+                op,
+                Operation::RecoverProtectedContext | Operation::SendChatMessage
+            ) {
+                let mut body = Vec::new();
+                let mut chunks = response.bytes_stream();
+                let mut complete = true;
+                while let Some(chunk) = chunks.next().await {
+                    match chunk {
+                        Ok(chunk) if chunk.len() <= 32768 - body.len() => {
+                            body.extend_from_slice(&chunk)
+                        }
+                        _ => {
+                            complete = false;
+                            break;
+                        }
+                    }
+                }
+                if complete {
+                    if let Ok(value) = serde_json::from_slice::<Value>(&body) {
+                        let exact = |value: &Value, name: &str| {
+                            value.as_object().is_some_and(|fields| {
+                                !fields
+                                    .keys()
+                                    .any(|key| key != name && key.eq_ignore_ascii_case(name))
+                            })
+                        };
+                        if exact(&value, "error")
+                            && value.get("error").is_some_and(|v| exact(v, "code"))
+                        {
+                            code = match (
+                                op,
+                                status,
+                                value.pointer("/error/code").and_then(Value::as_str),
+                            ) {
+                                (
+                                    Operation::RecoverProtectedContext,
+                                    409 | 503,
+                                    Some("protected_context_unavailable"),
+                                ) => "protected_context_unavailable",
+                                (
+                                    Operation::SendChatMessage,
+                                    422,
+                                    Some("invalid_protected_context"),
+                                ) => "invalid_protected_context",
+                                (
+                                    Operation::SendChatMessage,
+                                    409,
+                                    Some("protected_context_conflict"),
+                                ) => "protected_context_conflict",
+                                _ => code,
+                            };
+                        }
+                    }
+                }
+            }
             return Err(Error::Api {
                 status,
-                code: if status == 404 {
-                    "not_found".into()
-                } else {
-                    "http_error".into()
-                },
+                code: code.into(),
                 error_type: None,
                 request_id: None,
             });
@@ -669,7 +731,16 @@ impl Client {
     pub(crate) async fn privacy_capabilities(&self) -> Result<Vec<String>, Error> {
         let response = self
             .dispatch(Operation::GetCapabilities, Params::default(), Payload::None)
-            .await?;
+            .await
+            .map_err(|err| match err {
+                Error::Api { status, .. } => Error::Api {
+                    status,
+                    code: "http_error".into(),
+                    error_type: None,
+                    request_id: None,
+                },
+                other => other,
+            })?;
         let document = bounded_json(response).await?;
         if document.get("protocol_version").and_then(Value::as_u64) != Some(3)
             || document.get("contract_version").and_then(Value::as_u64) != Some(3)
@@ -688,6 +759,25 @@ impl Client {
         self.ensure_scope(op)?;
         if op.spec().kind != "json" {
             return Err(Error::Body(op.spec().id));
+        }
+        if matches!(
+            op,
+            Operation::CreateProjectTool | Operation::UpdateProjectTool
+        ) {
+            if let Payload::Json(data) = &payload {
+                if data.get("pii").is_some() {
+                    let definition = if op == Operation::CreateProjectTool {
+                        "ProjectToolCreateRequest"
+                    } else {
+                        "ProjectToolUpdateRequest"
+                    };
+                    crate::contract::validate_schema(definition, data)?;
+                    let features = self.privacy_capabilities().await?;
+                    if !features.iter().any(|f| f == "tool_pii_policy_v1") {
+                        return Err(Error::Unsupported("tool_pii_policy_v1"));
+                    }
+                }
+            }
         }
         if let Some((definition, required)) = crate::contract::native_mutation(op) {
             let Payload::Json(data) = &payload else {
@@ -778,7 +868,18 @@ impl Client {
                     }
                 }
                 let mode = crate::privacy::message(body).map_err(Error::Privacy)?;
-                if mode.protected || attachments.is_some() {
+                if (body.get("protected_context").is_some()
+                    || body.get("resume_after_seq").is_some())
+                    && params
+                        .headers
+                        .iter()
+                        .find(|(k, _)| k.eq_ignore_ascii_case("idempotency-key"))
+                        .is_none_or(|(_, key)| key.trim().is_empty())
+                {
+                    return Err(Error::Parameter("Idempotency-Key".into()));
+                }
+                if mode.protected || attachments.is_some() || body.get("tool_pii_fields").is_some()
+                {
                     let features = if crate::contract::native_extension(&params) {
                         self.native_task_features().await?
                     } else {
@@ -790,11 +891,39 @@ impl Client {
                         return Err(Error::Unsupported("chat_attachments"));
                     }
                     crate::privacy::check_capabilities(mode, &features).map_err(Error::Privacy)?;
+                    for (field, feature) in [
+                        ("protected_context", "protected_client_context_v1"),
+                        ("resume_after_seq", "protected_client_context_v1"),
+                        ("tool_pii_fields", "tool_pii_policy_v1"),
+                    ] {
+                        if body.get(field).is_some() && !features.iter().any(|f| f == feature) {
+                            return Err(Error::Unsupported(feature));
+                        }
+                    }
                 }
                 Some(mode)
             } else {
                 None
             }
+        } else {
+            None
+        };
+        let protected_turn = if op == Operation::RecoverProtectedContext {
+            let turn = params
+                .query
+                .get("turn_id")
+                .and_then(|v| if v.len() == 1 { v.first() } else { None })
+                .filter(|t| !t.is_empty())
+                .ok_or_else(|| Error::Parameter("turn_id".into()))?
+                .clone();
+            let features = self.privacy_capabilities().await?;
+            if !features
+                .iter()
+                .any(|feature| feature == "protected_client_context_v1")
+            {
+                return Err(Error::Unsupported("protected_client_context_v1"));
+            }
+            Some(turn)
         } else {
             None
         };
@@ -832,7 +961,9 @@ impl Client {
         }
         let response = self.dispatch(op, params, payload).await?;
         let status = response.status().as_u16();
-        let sensitive = privacy.is_some_and(|mode| mode.protected) || recovery.is_some();
+        let sensitive = privacy.is_some_and(|mode| mode.protected)
+            || recovery.is_some()
+            || protected_turn.is_some();
         let value = match bounded_json(response).await {
             Err(Error::Json(_)) if sensitive => {
                 return Err(Error::Privacy(
@@ -863,6 +994,14 @@ impl Client {
         }
         if privacy.is_some_and(|mode| mode.protected) {
             crate::privacy::check_acceptance(status, &value).map_err(Error::Privacy)?;
+        }
+        if let Some(turn) = protected_turn {
+            if status != 200
+                || value.get("turn_id").and_then(Value::as_str) != Some(turn.as_str())
+                || crate::contract::validate_schema("ProtectedContextResponse", &value).is_err()
+            {
+                return Err(Error::Privacy("invalid protected context or turn identity"));
+            }
         }
         if let Some((chat, turn)) = recovery {
             if status != 200 {
@@ -904,6 +1043,17 @@ impl Client {
     ) -> Result<(), Error> {
         if op.spec().kind != "empty" {
             return Err(Error::Body(op.spec().id));
+        }
+        if op == Operation::ResolveChatTool {
+            if let Payload::Json(data) = &payload {
+                if data.get("pii_fields").is_some() {
+                    crate::contract::validate_schema("ToolOutputRequest", data)?;
+                    let features = self.privacy_capabilities().await?;
+                    if !features.iter().any(|f| f == "tool_pii_policy_v1") {
+                        return Err(Error::Unsupported("tool_pii_policy_v1"));
+                    }
+                }
+            }
         }
         self.dispatch(op, params, payload).await.map(|_| ())
     }

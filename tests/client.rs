@@ -54,7 +54,7 @@ fn public_operation_ids_are_exhaustive() {
         .iter()
         .map(|op| op.id())
         .collect::<Vec<_>>();
-    assert_eq!(expected.len(), 93);
+    assert_eq!(expected.len(), 94);
     assert_eq!(actual, expected);
 }
 

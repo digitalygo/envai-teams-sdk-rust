@@ -119,6 +119,7 @@ pub enum Operation {
     DeleteProjectSkill,
     GetProjectUsage,
     GetProjectLogs,
+    RecoverProtectedContext,
     AcknowledgeImageGenerationNotification,
     ListImageGenerations,
     GetImageGenerationHistory,
@@ -272,6 +273,7 @@ impl Operation {
         Self::DeleteProjectSkill,
         Self::GetProjectUsage,
         Self::GetProjectLogs,
+        Self::RecoverProtectedContext,
         Self::AcknowledgeImageGenerationNotification,
         Self::ListImageGenerations,
         Self::GetImageGenerationHistory,
@@ -424,6 +426,7 @@ impl Operation {
         Self::DeleteProjectSkill,
         Self::GetProjectUsage,
         Self::GetProjectLogs,
+        Self::RecoverProtectedContext,
     ];
     pub fn id(self) -> &'static str {
         self.spec().id
@@ -523,6 +526,7 @@ impl Operation {
             Self::DeleteProjectSkill => &Spec { id: "deleteProjectSkill", method: "DELETE", path: "/projects/{project_id}/skills/{skill_id}", authenticated: true, project_inventory: true, project_auth: true, human: true, guest: false, public: false, internal: false, billing: false, statuses: &[204], raw_callback: false, kind: "empty", body: "", unwrap: false, parameters: &[Parameter { name: "project_id", location: "path", required: true, repeated: false }, Parameter { name: "skill_id", location: "path", required: true, repeated: false }] },
             Self::GetProjectUsage => &Spec { id: "getProjectUsage", method: "GET", path: "/projects/{project_id}/usage", authenticated: true, project_inventory: true, project_auth: true, human: true, guest: false, public: false, internal: false, billing: false, statuses: &[200], raw_callback: false, kind: "json", body: "", unwrap: false, parameters: &[Parameter { name: "project_id", location: "path", required: true, repeated: false }, Parameter { name: "X-Envai-Project-Id", location: "header", required: false, repeated: false }, Parameter { name: "from", location: "query", required: false, repeated: false }, Parameter { name: "to", location: "query", required: false, repeated: false }, Parameter { name: "api_key_id", location: "query", required: false, repeated: false }, Parameter { name: "page", location: "query", required: false, repeated: false }, Parameter { name: "per_page", location: "query", required: false, repeated: false }] },
             Self::GetProjectLogs => &Spec { id: "getProjectLogs", method: "GET", path: "/projects/{project_id}/logs", authenticated: true, project_inventory: true, project_auth: true, human: true, guest: false, public: false, internal: false, billing: false, statuses: &[200], raw_callback: false, kind: "json", body: "", unwrap: false, parameters: &[Parameter { name: "project_id", location: "path", required: true, repeated: false }, Parameter { name: "X-Envai-Project-Id", location: "header", required: false, repeated: false }, Parameter { name: "view", location: "query", required: false, repeated: false }, Parameter { name: "from", location: "query", required: false, repeated: false }, Parameter { name: "to", location: "query", required: false, repeated: false }, Parameter { name: "api_key_id", location: "query", required: false, repeated: false }, Parameter { name: "chat_id", location: "query", required: false, repeated: false }, Parameter { name: "type", location: "query", required: false, repeated: false }, Parameter { name: "types[]", location: "query", required: false, repeated: true }, Parameter { name: "workspace_ids[]", location: "query", required: false, repeated: true }, Parameter { name: "api_key_ids[]", location: "query", required: false, repeated: true }, Parameter { name: "page", location: "query", required: false, repeated: false }, Parameter { name: "per_page", location: "query", required: false, repeated: false }] },
+            Self::RecoverProtectedContext => &Spec { id: "recoverProtectedContext", method: "GET", path: "/atp/v3/chats/{chat_id}/protected-context", authenticated: true, project_inventory: true, project_auth: true, human: false, guest: false, public: false, internal: false, billing: false, statuses: &[200], raw_callback: false, kind: "json", body: "", unwrap: false, parameters: &[Parameter { name: "chat_id", location: "path", required: true, repeated: false }, Parameter { name: "turn_id", location: "query", required: true, repeated: false }] },
             Self::AcknowledgeImageGenerationNotification => &Spec { id: "acknowledgeImageGenerationNotification", method: "POST", path: "/atp/v3/image-generations/notifications", authenticated: false, project_inventory: false, project_auth: false, human: false, guest: false, public: true, internal: false, billing: false, statuses: &[204], raw_callback: false, kind: "empty", body: "", unwrap: false, parameters: &[] },
             Self::ListImageGenerations => &Spec { id: "listImageGenerations", method: "GET", path: "/images/generations", authenticated: true, project_inventory: false, project_auth: false, human: true, guest: false, public: false, internal: false, billing: false, statuses: &[200], raw_callback: false, kind: "json", body: "", unwrap: false, parameters: &[Parameter { name: "X-Envai-Project-Id", location: "header", required: false, repeated: false }, Parameter { name: "status", location: "query", required: false, repeated: false }, Parameter { name: "model", location: "query", required: false, repeated: false }, Parameter { name: "created_after", location: "query", required: false, repeated: false }, Parameter { name: "created_before", location: "query", required: false, repeated: false }, Parameter { name: "cursor", location: "query", required: false, repeated: false }, Parameter { name: "per_page", location: "query", required: false, repeated: false }] },
             Self::GetImageGenerationHistory => &Spec { id: "getImageGenerationHistory", method: "GET", path: "/images/history/{record}", authenticated: true, project_inventory: false, project_auth: false, human: true, guest: false, public: false, internal: false, billing: false, statuses: &[200], raw_callback: false, kind: "json", body: "", unwrap: false, parameters: &[Parameter { name: "record", location: "path", required: true, repeated: false }, Parameter { name: "X-Envai-Project-Id", location: "header", required: false, repeated: false }] },

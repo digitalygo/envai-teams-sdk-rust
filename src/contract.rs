@@ -67,7 +67,8 @@ pub(crate) fn validate_schema(name: &'static str, value: &Value) -> Result<(), E
         if let Some(validator) = cache.get(name) {
             validator.clone()
         } else {
-            let openapi: Value = serde_json::from_str(include_str!("../contracts/openapi.json"))?;
+            let openapi: Value =
+                serde_json::from_str(include_str!("../contracts/openapi-effective.json"))?;
             let root = serde_json::json!({
                 "$schema": "https://json-schema.org/draft/2020-12/schema",
                 "components": openapi["components"],
@@ -116,7 +117,8 @@ pub(crate) fn validate_scoped_schema(
         if let Some(validator) = cache.get(&key) {
             validator.clone()
         } else {
-            let openapi: Value = serde_json::from_str(include_str!("../contracts/openapi.json"))?;
+            let openapi: Value =
+                serde_json::from_str(include_str!("../contracts/openapi-effective.json"))?;
             let spec = op.spec();
             let document = &openapi["paths"][spec.path][spec.method.to_ascii_lowercase()];
             let schema = match status {

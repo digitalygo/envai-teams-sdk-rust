@@ -1,8 +1,8 @@
 # Envai Teams Rust SDK
 
-Asynchronous Rust client for the published Envai Teams project API. This branch is a pre-release and the SDK is not on crates.io.
+Asynchronous Rust client for the published Envai Teams project API. This source-only pre-release is version `0.1.0-alpha.2`; the SDK is not on crates.io.
 
-The public contract comes from the same SDK release family as Go and TypeScript v1.0.0-alpha.8, Python v1.0.0-alpha.9, and PHP v1.10.0. The SDK exposes the full 150-operation catalog in the pinned server OpenAPI. The historical 93-operation project inventory remains available separately; the project client intentionally rejects human-only operations, callbacks requiring separate credentials, and internal service operations locally.
+The historical base contract comes from the same reviewed SDK release family as Go and TypeScript v1.0.0-alpha.8, Python v1.0.0-alpha.9, and PHP v1.10.0. The scoped PII overlay is pinned to Envai Teams commit `1f1d2d0fa924d004cc5b439c5f8a3c6f782a1434`. The SDK exposes a scoped 151-operation catalog: the prior 150-operation pin plus the new protected context PII operation. The project inventory has 94 operations; the project client intentionally rejects human-only operations, callbacks requiring separate credentials, and internal service operations locally.
 
 ## Included
 
@@ -32,6 +32,9 @@ async fn send(base: &str, api_key: &str, chat_id: &str) -> Result<String, envai_
         strict_model: None,
         anonymize: None,
         dictionary: None,
+        protected_context: None,
+        tool_pii_fields: None,
+        resume_after_seq: None,
     };
     Ok(client.send_chat_message(params, body).await?.turn_id)
 }
@@ -45,7 +48,7 @@ Check the published operation manifest in `contracts/operations.json` for path, 
 
 Use separate clients for separate trust boundaries:
 
-- **Client**: existing project API key; 90 callable operations from the 93-operation historical inventory. Three API-key administration methods remain locally unsupported in this mode.
+- **Client**: existing project API key; 91 callable operations from the 94-operation project inventory. Three API-key administration methods remain locally unsupported in this mode.
 - **HumanSessionClient**: private cookie jar and CSRF token obtained with get_auth_csrf. Call login with the typed LoginRequest, then fetch a fresh CSRF token after login/session rotation before another mutation. Never supplies a bearer. The 100 human/guest methods include two local unsupported paid image mutation stubs (create_image_generation and upload_image), which require a project key on the server.
 - **PublicCallbackClient**: no bearer or cookies. Provider, Stripe and ElevenLabs callbacks take exact raw bytes and the caller's signature headers; the SDK does not fabricate provider proofs.
 - **InternalServiceClient**: dedicated internal service bearer (not a project key), two private service operations and caller-provided typed provenance.
@@ -66,3 +69,7 @@ cargo test --locked --all-features
 ```
 
 The parity tests use the published synthetic fixtures and a local loopback server, not a Teams tenant or a model provider. The optional live PostgreSQL/MySQL tests require isolated, explicitly migrated test databases. Local fixture coverage does not substitute for production integration testing.
+
+### Protected context and field-level PII
+
+See [protected conversation context and tool field policy](docs/protected-context.md).
