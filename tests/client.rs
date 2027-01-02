@@ -46,7 +46,7 @@ async fn server(response: &'static str) -> (String, tokio::task::JoinHandle<Stri
 fn public_operation_ids_are_exhaustive() {
     let manifest: Vec<Value> =
         serde_json::from_str(include_str!("../contracts/operations.json")).unwrap();
-    let expected = manifest
+    let mut expected = manifest
         .iter()
         .map(|op| op["id"].as_str().unwrap())
         .collect::<Vec<_>>();
@@ -55,6 +55,8 @@ fn public_operation_ids_are_exhaustive() {
         .map(|op| op.id())
         .collect::<Vec<_>>();
     assert_eq!(expected.len(), 94);
+    expected.push("sendChatMessageWithModel");
+    assert_eq!(expected.len(), 95);
     assert_eq!(actual, expected);
 }
 

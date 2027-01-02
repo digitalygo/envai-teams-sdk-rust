@@ -122,9 +122,9 @@ fn full_inventory_matches_pinned_openapi() {
         .filter_map(|d| d["operationId"].as_str())
         .collect();
     let actual: BTreeSet<_> = Operation::ALL.iter().map(|op| op.id()).collect();
-    assert_eq!(expected.len(), 151);
+    assert_eq!(expected.len(), 152);
     assert_eq!(actual, expected);
-    assert_eq!(Operation::PROJECT_INVENTORY.len(), 94);
+    assert_eq!(Operation::PROJECT_INVENTORY.len(), 95);
 }
 #[tokio::test]
 async fn scoped_typed_methods_match_pinned_wire_and_credential_boundaries() {

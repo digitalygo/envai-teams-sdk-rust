@@ -836,6 +836,34 @@ impl Client {
                 .headers
                 .insert("X-Envai-Extensions".into(), "native-tasks-v1".into());
         }
+        let client_turn_digest = if op == Operation::SendChatMessageWithModel {
+            let Payload::Json(data) = &payload else {
+                return Err(Error::Parameter("client_turn_context".into()));
+            };
+            crate::contract::validate_schema("ChatMessageWithModelRequest", data)?;
+            if params
+                .headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("idempotency-key"))
+                .is_none_or(|(_, key)| key.trim().is_empty())
+            {
+                return Err(Error::Parameter("Idempotency-Key".into()));
+            }
+            let features = if crate::contract::native_extension(&params) {
+                self.native_task_features().await?
+            } else {
+                self.privacy_capabilities().await?
+            };
+            if !features.iter().any(|f| f == "client_turn_context_v1") {
+                return Err(Error::Unsupported("client_turn_context_v1"));
+            }
+            use sha2::{Digest, Sha256};
+            let canonical = serde_json_canonicalizer::to_vec(&data["client_turn_context"])
+                .map_err(|_| Error::Parameter("client_turn_context".into()))?;
+            Some(format!("{:x}", Sha256::digest(canonical)))
+        } else {
+            None
+        };
         let attachments = if op == Operation::SendChatMessage {
             match &payload {
                 Payload::Json(data) => data
@@ -972,6 +1000,18 @@ impl Client {
             }
             result => result?,
         };
+        if let Some(expected) = &client_turn_digest {
+            if status != 202
+                || value
+                    .get("client_turn_context_digest")
+                    .and_then(Value::as_str)
+                    != Some(expected.as_str())
+            {
+                return Err(Error::Protocol(
+                    "invalid client turn context acceptance; mutation outcome may be unknown",
+                ));
+            }
+        }
         if op == Operation::GetCapabilitiesLegacy
             && value.get("protocol_version").and_then(Value::as_u64) != Some(2)
         {

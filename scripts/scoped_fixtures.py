@@ -26,6 +26,8 @@ def sample(s, depth=0):
         return sample(SCHEMAS[s["$ref"].split("/")[-1]], depth+1)
     if "const" in s: return s["const"]
     if "enum" in s: return s["enum"][0]
+    if "allOf" in s and s.get("properties") and all("if" in branch for branch in s["allOf"]):
+        return sample({key: value for key, value in s.items() if key != "allOf"}, depth+1)
     if "allOf" in s:
         values = [sample(n, depth+1) for n in s["allOf"]]
         if all(isinstance(v,dict) for v in values):

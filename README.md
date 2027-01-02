@@ -2,7 +2,7 @@
 
 Asynchronous Rust client for the published Envai Teams project API. This source-only pre-release is version `0.1.0-alpha.2`; the SDK is not on crates.io.
 
-The historical base contract comes from the same reviewed SDK release family as Go and TypeScript v1.0.0-alpha.8, Python v1.0.0-alpha.9, and PHP v1.10.0. The scoped PII overlay is pinned to Envai Teams commit `1f1d2d0fa924d004cc5b439c5f8a3c6f782a1434`. The SDK exposes a scoped 151-operation catalog: the prior 150-operation pin plus the new protected context PII operation. The project inventory has 94 operations; the project client intentionally rejects human-only operations, callbacks requiring separate credentials, and internal service operations locally.
+The historical base contract comes from the same reviewed SDK release family as Go and TypeScript v1.0.0-alpha.8, Python v1.0.0-alpha.9, and PHP v1.10.0. The scoped PII overlay is pinned to Envai Teams commit `1f1d2d0fa924d004cc5b439c5f8a3c6f782a1434`. The SDK exposes a scoped 152-operation catalog: the prior 150-operation pin plus protected context and exact client-owned turn admission. The project inventory has 95 operations; the project client intentionally rejects human-only operations, callbacks requiring separate credentials, and internal service operations locally.
 
 ## Included
 
@@ -48,13 +48,13 @@ Check the published operation manifest in `contracts/operations.json` for path, 
 
 Use separate clients for separate trust boundaries:
 
-- **Client**: existing project API key; 91 callable operations from the 94-operation project inventory. Three API-key administration methods remain locally unsupported in this mode.
+- **Client**: existing project API key; 92 callable operations from the 95-operation project inventory. Three API-key administration methods remain locally unsupported in this mode.
 - **HumanSessionClient**: private cookie jar and CSRF token obtained with get_auth_csrf. Call login with the typed LoginRequest, then fetch a fresh CSRF token after login/session rotation before another mutation. Never supplies a bearer. The 100 human/guest methods include two local unsupported paid image mutation stubs (create_image_generation and upload_image), which require a project key on the server.
 - **PublicCallbackClient**: no bearer or cookies. Provider, Stripe and ElevenLabs callbacks take exact raw bytes and the caller's signature headers; the SDK does not fabricate provider proofs.
 - **InternalServiceClient**: dedicated internal service bearer (not a project key), two private service operations and caller-provided typed provenance.
 - **BillingServiceClient**: dedicated deployment HMAC secret, four internal billing operations. Signs the exact root /internal/v1/billing/... wire path and raw JSON bytes, with a fresh timestamp and random nonce. The signing secret is never transmitted.
 
-All scopes reject credential/header substitution. HTTP is permitted on loopback; internal and billing clients provide an explicit new_trusted_private_http opt-in for trusted private service networks only. They never use environment proxies or follow redirects. Mutating requests are not retried. Operation::ALL enumerates exactly 150 distinct IDs; Operation::PROJECT_INVENTORY preserves the old 93 IDs. These methods do not grant any additional backend permission; the actual server remains authoritative.
+All scopes reject credential/header substitution. HTTP is permitted on loopback; internal and billing clients provide an explicit new_trusted_private_http opt-in for trusted private service networks only. They never use environment proxies or follow redirects. Mutating requests are not retried. Operation::ALL enumerates 152 distinct IDs; Operation::PROJECT_INVENTORY exposes 95 project IDs. These methods do not grant any additional backend permission; the actual server remains authoritative.
 
 Optional nullable request fields retain the existing Option<T> DTO ABI: None means omission, Some(value) means a supplied value. The seven newly exposed operations with such fields (create/update project, create company billing top-up, update auto-recharge, reserve/settle/release billing) also provide typed *_with_nulls methods. Pass the operation-specific NullField enum to explicitly send null; conflicting nonnull values and duplicate fields are rejected locally. These exact bytes are validated and, for billing, signed. Eleven legacy project operations still use the existing optional-null DTO behavior and need a separate additive compatibility update. Required nullable model defaults preserve explicit null.
 
@@ -73,3 +73,7 @@ The parity tests use the published synthetic fixtures and a local loopback serve
 ### Protected context and field-level PII
 
 See [protected conversation context and tool field policy](docs/protected-context.md).
+
+### Client-owned exact-model turns
+
+`Client::send_chat_message_with_model` submits `ChatMessageWithModelRequest` on the ATP v3 exact-model route for a standalone opted-in agent with `client_turn_context_v1: true` and an empty system prompt. It requires `Idempotency-Key` and the advertised capability. The context includes the exact prompt and inline tools for one turn; the SDK verifies the returned `client_turn_context_digest` against RFC 8785 SHA-256 of the precise submitted context. Ordinary, native, attachment and protected message methods are unchanged. This scoped public addition is sourced from Envai Teams commit `4f3257af2b90e408c03dd8a2ed10cc58ea946975`.

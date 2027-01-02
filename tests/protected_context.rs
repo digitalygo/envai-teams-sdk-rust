@@ -211,3 +211,69 @@ async fn protected_context_error_codes_are_endpoint_and_status_scoped() {
         assert_eq!(task.await.unwrap().len(), 2);
     }
 }
+
+#[tokio::test]
+async fn client_owned_exact_turn_requires_capability_key_and_matching_digest() {
+    let body = json!({"message":"test","model":"vendor/model","client_turn_context":{"system_prompt":"prompt","tools":[{"name":"read","description":"fixture","parameters":{"type":"object","properties":{}},"timeout_seconds":600}]}});
+    let digest = "860ce5a12365060413bc345b6287a08a831f8437707f917a9abdfc068eb2c2e2";
+    for (mode, supported, with_key, receipt_digest) in [
+        ("accepted", true, true, Some(digest)),
+        ("missing capability", false, true, None),
+        ("missing key", true, false, None),
+        ("missing digest", true, true, None),
+        (
+            "mismatch",
+            true,
+            true,
+            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+        ),
+    ] {
+        let mut caps = capabilities();
+        caps["features"] = if supported {
+            json!(["client_turn_context_v1"])
+        } else {
+            json!([])
+        };
+        let mut responses = Vec::new();
+        if with_key {
+            responses.push((200, caps));
+            if supported {
+                let mut receipt = json!({"status":"accepted","turn_id":TURN});
+                if let Some(value) = receipt_digest {
+                    receipt["client_turn_context_digest"] = value.into();
+                }
+                responses.push((202, receipt));
+            }
+        }
+        let (base, task) = fixture(responses).await;
+        let client = Client::new(&base, Some("synthetic"), None).unwrap();
+        let mut post = params();
+        if with_key {
+            post.headers
+                .insert("Idempotency-Key".into(), "qa-key".into());
+        }
+        let request: ChatMessageWithModelRequest = serde_json::from_value(body.clone()).unwrap();
+        let result = client.send_chat_message_with_model(post, request).await;
+        if mode == "accepted" {
+            assert_eq!(
+                result.unwrap().client_turn_context_digest.as_deref(),
+                Some(digest)
+            );
+        } else {
+            assert!(result.is_err(), "{mode} must fail");
+        }
+        let captures = task.await.unwrap();
+        if with_key && supported {
+            assert_eq!(captures.len(), 2);
+            let (headers, submitted) = &captures[1];
+            assert!(headers.contains("/messages-with-model"));
+            assert!(headers
+                .to_ascii_lowercase()
+                .contains("authorization: bearer synthetic"));
+            assert!(headers
+                .to_ascii_lowercase()
+                .contains("idempotency-key: qa-key"));
+            assert_eq!(*submitted, body);
+        }
+    }
+}

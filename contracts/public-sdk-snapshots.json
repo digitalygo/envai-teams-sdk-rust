@@ -71,12 +71,21 @@
     },
     {
       "path": "contracts/openapi-effective.json",
-      "source_path": "local reproducible PII overlay (separate source pin)",
-      "sha256": "925452c7c58dba3bb23bf03df915559ac153d2f1b9ac647d33a4ffc0ac74745e"
+      "source_path": "local reproducible PII and client-owned turn overlays (separate source pins)",
+      "sha256": "1fdabd5204567074bca744a525ed9d01a60f6c865925b84fc32ce9064d171ddf"
+    },
+    {
+      "path": "contracts/client-turn-context-overlay.json",
+      "source_path": "local reproducible client-owned turn overlay (separate source pin)",
+      "sha256": "9321c4342261e96b5cae255b198089a83ed0e9754ec16a10036d226d1c6272a0"
     }
   ],
   "pii_overlay_source": {
     "source_commit": "1f1d2d0fa924d004cc5b439c5f8a3c6f782a1434",
     "source_sha256": "4c5214057eca84599df624772031ff1deb559d80c3fb9e6c02caba3e5000d077"
+  },
+  "client_turn_context_overlay_source": {
+    "source_commit": "4f3257af2b90e408c03dd8a2ed10cc58ea946975",
+    "source_sha256": "44cdcdfea4e27f3dd80193b5a95f2ad014e9c4d535ba0bb08583e790372d8210"
   }
 }

@@ -6,10 +6,16 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OPERATIONS = json.loads((ROOT / "contracts/operations.json").read_text())
+# Extend the historical operation inventory only in the effective public method surface.
+_base_send = next(op for op in OPERATIONS if op["id"] == "sendChatMessage")
+OPERATIONS = [*OPERATIONS, dict(_base_send, id="sendChatMessageWithModel", path=_base_send["path"]+"-with-model")]
 API = json.loads((ROOT / "contracts/openapi.json").read_text())
 OVERLAY = json.loads((ROOT / "contracts/pii-overlay.json").read_text())
 API["components"]["schemas"].update(OVERLAY["schemas"])
 API["paths"].update(OVERLAY["paths"])
+TURN_OVERLAY = json.loads((ROOT / "contracts/client-turn-context-overlay.json").read_text())
+API["components"]["schemas"].update(TURN_OVERLAY["schemas"])
+API["paths"].update(TURN_OVERLAY["paths"])
 SCHEMAS = API["components"]["schemas"]
 EVENT_DEFS = json.loads((ROOT / "contracts/events.json").read_text())["$defs"]
 KEYWORDS = set("as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while abstract become box do final macro override priv try typeof unsized virtual yield union".split())
@@ -66,7 +72,7 @@ def full_operations():
                       internal="internalServiceBearer" in schemes, billing="billingServiceSignature" in schemes,
                       statuses=[status for status, _ in success], raw_callback=ident in RAW_CALLBACKS)
             result.append(op)
-    assert len(result) == 151 and len({op["id"] for op in result}) == 151
+    assert len(result) == 152 and len({op["id"] for op in result}) == 152
     by_id = {op["id"]: op for op in result}
     return [by_id[op["id"]] for op in OPERATIONS] + [op for op in result if not op["project_inventory"]]
 
@@ -139,7 +145,7 @@ def generated_models(schemas=SCHEMAS, module="models"):
         if name == "ToolPIIFieldMode":
             parts.append('#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]\n#[serde(rename_all = "lowercase")]\npub enum ToolPIIFieldMode { None, Optional, Required }')
             continue
-        if properties is None or ("allOf" in schema and name != "ChatMessageRequest") or "oneOf" in schema:
+        if properties is None or ("allOf" in schema and name not in {"ChatMessageRequest", "ChatMessageWithModelRequest", "AgentCreateRequest"}) or "oneOf" in schema:
             parts.append(f"pub type {name} = {rust_type(schema, module=module)};")
             continue
         lines = ["#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]"]

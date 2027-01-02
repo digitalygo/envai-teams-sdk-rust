@@ -315,5 +315,11 @@
   "effective_project_operations": 94,
   "effective_operations": 151,
   "effective_source_server_operations": 159,
-  "effective_surface": "Historical pinned base plus selected PII schemas and protected-context operation; new unrelated server operations not exposed."
+  "effective_surface": "Historical pinned base plus selected PII schemas and protected-context operation; new unrelated server operations not exposed.",
+  "client_turn_context_overlay": {
+    "snapshot_path": "contracts/client-turn-context-overlay.json",
+    "source_commit": "4f3257af2b90e408c03dd8a2ed10cc58ea946975",
+    "source_sha256": "44cdcdfea4e27f3dd80193b5a95f2ad014e9c4d535ba0bb08583e790372d8210",
+    "sha256": "9321c4342261e96b5cae255b198089a83ed0e9754ec16a10036d226d1c6272a0"
+  }
 }

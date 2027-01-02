@@ -1266,6 +1266,8 @@ pub struct ChatMessageAccepted {
     pub attachment_ids: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anonymize: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_turn_context_digest: Option<String>,
 }
 
 pub type DictionaryRecoveryResponse = serde_json::Value;
@@ -2451,4 +2453,37 @@ pub struct ToolPIISelection {
         deserialize_with = "deserialize_nonnull_optional"
     )]
     pub output: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ClientTurnTool {
+    pub name: String,
+    pub description: String,
+    pub parameters: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_seconds: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ClientTurnContext {
+    pub system_prompt: String,
+    pub tools: Vec<crate::models::ClientTurnTool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatMessageWithModelRequest {
+    pub message: String,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_digest: Option<String>,
+    pub client_turn_context: Box<crate::models::ClientTurnContext>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_summary: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anonymize: Option<bool>,
 }

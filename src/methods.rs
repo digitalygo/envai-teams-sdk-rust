@@ -629,4 +629,16 @@ impl Client {
         self.json(Operation::RecoverProtectedContext, params, Payload::None)
             .await
     }
+    pub async fn send_chat_message_with_model(
+        &self,
+        params: Params,
+        body: crate::models::ChatMessageWithModelRequest,
+    ) -> Result<crate::models::ChatMessageAccepted, Error> {
+        self.json(
+            Operation::SendChatMessageWithModel,
+            params,
+            Payload::json(body)?,
+        )
+        .await
+    }
 }
